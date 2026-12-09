@@ -1,0 +1,302 @@
+import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createClient } from '@libsql/client';
+import { SEED_CANDIDATES, SEED_R1_CODES } from './seed.js';
+
+const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim();
+const tursoToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
+
+let dbUrl;
+let dbMode;
+
+if (tursoUrl) {
+  dbUrl = tursoUrl;
+  dbMode = 'turso';
+} else {
+  const dataDir = path.resolve(process.cwd(), 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  dbUrl = `file:${path.join(dataDir, 'election.db')}`;
+  dbMode = 'local-sqlite';
+}
+
+export const db = createClient({
+  url: dbUrl,
+  ...(tursoToken ? { authToken: tursoToken } : {}),
+});
+
+export const DB_MODE = dbMode;
+
+export async function initDatabase() {
+  await db.batch(
+    [
+      `CREATE TABLE IF NOT EXISTS election_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        active_round INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('waiting', 'open', 'closed')),
+        seats_count INTEGER NOT NULL DEFAULT 11,
+        title_km TEXT NOT NULL,
+        title_en TEXT NOT NULL,
+        event_date_km TEXT NOT NULL,
+        event_date_en TEXT NOT NULL,
+        venue_km TEXT NOT NULL,
+        venue_en TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+      `CREATE TABLE IF NOT EXISTS candidates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ballot_number INTEGER NOT NULL UNIQUE,
+        name_km TEXT NOT NULL,
+        name_en TEXT NOT NULL,
+        generation_km TEXT NOT NULL DEFAULT '',
+        generation_en TEXT NOT NULL DEFAULT '',
+        role_km TEXT NOT NULL DEFAULT '',
+        role_en TEXT NOT NULL DEFAULT '',
+        bio_km TEXT NOT NULL DEFAULT '',
+        bio_en TEXT NOT NULL DEFAULT '',
+        photo_url TEXT NOT NULL DEFAULT '',
+        in_round_1 INTEGER NOT NULL DEFAULT 1,
+        in_round_2 INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+      `CREATE TABLE IF NOT EXISTS voting_codes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL UNIQUE,
+        round INTEGER NOT NULL DEFAULT 1 CHECK (round IN (1, 2)),
+        label TEXT NOT NULL DEFAULT '',
+        is_used INTEGER NOT NULL DEFAULT 0,
+        used_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+      `CREATE TABLE IF NOT EXISTS votes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        round INTEGER NOT NULL CHECK (round IN (1, 2)),
+        candidate_id INTEGER NOT NULL,
+        receipt_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_votes_round_candidate ON votes(round, candidate_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_codes_round_used ON voting_codes(round, is_used)`,
+    ],
+    'write'
+  );
+
+  // Ensure singleton settings row exists
+  await db.execute({
+    sql: `INSERT OR IGNORE INTO election_settings (
+      id, active_round, status, seats_count,
+      title_km, title_en, event_date_km, event_date_en, venue_km, venue_en
+    ) VALUES (1, 1, 'open', 11, ?, ?, ?, ?, ?, ?)`,
+    args: [
+      'ការបោះឆ្នោតជ្រើសរើសគណៈកម្មាធិការប្រតិបត្តិ MVUAC ២០២៦',
+      'MVUAC Executive Committee Election 2026',
+      'ថ្ងៃសៅរ៍ ទី១២ ខែធ្នូ ឆ្នាំ២០២៦',
+      'Saturday, December 12, 2026',
+      'ភោជនីយដ្ឋាន សាគូរ៉ា ប៊ូហ្វេ ជាន់ទី២ រតនាផ្លាហ្សា',
+      'Sakura Buffet, 2nd Floor, Ratana Plaza',
+    ],
+  });
+
+  // Seed mock candidates and sample voting codes only if fresh database
+  const existingCandidates = await db.execute('SELECT COUNT(*) AS cnt FROM candidates');
+  const count = Number(existingCandidates.rows[0]?.cnt ?? 0);
+
+  if (count === 0) {
+    const stmts = SEED_CANDIDATES.map((c) => ({
+      sql: `INSERT INTO candidates (
+        ballot_number, name_km, name_en, generation_km, generation_en,
+        role_km, role_en, bio_km, bio_en, photo_url, in_round_1, in_round_2
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
+      args: [
+        c.ballot_number,
+        c.name_km,
+        c.name_en,
+        c.generation_km,
+        c.generation_en,
+        c.role_km,
+        c.role_en,
+        c.bio_km,
+        c.bio_en,
+        c.photo_url || '',
+      ],
+    }));
+
+    const existingCodes = await db.execute('SELECT COUNT(*) AS cnt FROM voting_codes');
+    if (Number(existingCodes.rows[0]?.cnt ?? 0) === 0) {
+      for (const item of SEED_R1_CODES) {
+        stmts.push({
+          sql: `INSERT OR IGNORE INTO voting_codes (code, round, label) VALUES (?, 1, ?)`,
+          args: [item.code, item.label],
+        });
+      }
+    }
+
+    await db.batch(stmts, 'write');
+    console.log(`[DB] Seeded ${SEED_CANDIDATES.length} mock candidates & ${SEED_R1_CODES.length} demo R1 codes.`);
+  }
+}
+
+export async function getSettings() {
+  const res = await db.execute('SELECT * FROM election_settings WHERE id = 1');
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    active_round: Number(row.active_round),
+    status: String(row.status),
+    seats_count: Number(row.seats_count),
+    title_km: String(row.title_km),
+    title_en: String(row.title_en),
+    event_date_km: String(row.event_date_km),
+    event_date_en: String(row.event_date_en),
+    venue_km: String(row.venue_km),
+    venue_en: String(row.venue_en),
+    updated_at: String(row.updated_at),
+  };
+}
+
+export async function getResultsData(requestedRound) {
+  const settings = await getSettings();
+  const round = requestedRound === 1 || requestedRound === 2 ? requestedRound : settings.active_round;
+  const eligibilityCol = round === 1 ? 'in_round_1' : 'in_round_2';
+
+  const [candRes, codeRes] = await Promise.all([
+    db.execute({
+      sql: `
+        SELECT
+          c.id,
+          c.ballot_number,
+          c.name_km,
+          c.name_en,
+          c.generation_km,
+          c.generation_en,
+          c.role_km,
+          c.role_en,
+          c.bio_km,
+          c.bio_en,
+          c.photo_url,
+          c.in_round_1,
+          c.in_round_2,
+          COUNT(v.id) AS vote_count
+        FROM candidates c
+        LEFT JOIN votes v ON v.candidate_id = c.id AND v.round = ?
+        WHERE c.${eligibilityCol} = 1
+        GROUP BY c.id
+        ORDER BY vote_count DESC, c.ballot_number ASC
+      `,
+      args: [round],
+    }),
+    db.execute({
+      sql: `
+        SELECT
+          COUNT(*) AS total_codes,
+          SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used_codes
+        FROM voting_codes
+        WHERE round = ?
+      `,
+      args: [round],
+    }),
+  ]);
+
+  const rawCandidates = candRes.rows.map((r) => ({
+    id: Number(r.id),
+    ballot_number: Number(r.ballot_number),
+    name_km: String(r.name_km),
+    name_en: String(r.name_en),
+    generation_km: String(r.generation_km),
+    generation_en: String(r.generation_en),
+    role_km: String(r.role_km),
+    role_en: String(r.role_en),
+    bio_km: String(r.bio_km),
+    bio_en: String(r.bio_en),
+    photo_url: String(r.photo_url || ''),
+    in_round_1: Number(r.in_round_1) === 1,
+    in_round_2: Number(r.in_round_2) === 1,
+    votes: Number(r.vote_count),
+  }));
+
+  const totalVotes = rawCandidates.reduce((sum, c) => sum + c.votes, 0);
+  const totalCodes = Number(codeRes.rows[0]?.total_codes ?? 0);
+  const usedCodes = Number(codeRes.rows[0]?.used_codes ?? 0);
+  const seats = settings.seats_count;
+
+  // Competition ranking (1, 2, 2, 4...) for transparency
+  let currentRank = 0;
+  let prevVotes = -1;
+  const ranked = rawCandidates.map((c, idx) => {
+    if (c.votes !== prevVotes) {
+      currentRank = idx + 1;
+      prevVotes = c.votes;
+    }
+    const percentage = totalVotes > 0 ? Number(((c.votes / totalVotes) * 100).toFixed(1)) : 0;
+    return {
+      ...c,
+      position: idx + 1,
+      rank: currentRank,
+      percentage,
+    };
+  });
+
+  // Detect cutoff tie in Round 1 (pos seats vs pos seats+1)
+  const r1TieAtCutoff =
+    round === 1 &&
+    ranked.length > seats &&
+    ranked[seats - 1].votes > 0 &&
+    ranked[seats - 1].votes === ranked[seats].votes;
+
+  // Detect ties for President (#1) or Vice President (#2) in Round 2
+  const r2TiePresident =
+    round === 2 &&
+    ranked.length > 1 &&
+    ranked[0].votes > 0 &&
+    ranked[0].votes === ranked[1].votes;
+  const r2TieVicePresident =
+    round === 2 &&
+    !r2TiePresident &&
+    ranked.length > 2 &&
+    ranked[1].votes > 0 &&
+    ranked[1].votes === ranked[2].votes;
+
+  const candidates = ranked.map((c) => {
+    let qualified = false;
+    let roleAwarded = null;
+
+    if (round === 1) {
+      // Official MVUAC rule: top N with >0 votes win; candidates with 0 votes are NOT selected
+      qualified = c.votes > 0 && c.position <= seats;
+    } else {
+      if (c.votes > 0 && c.position === 1 && !r2TiePresident) {
+        qualified = true;
+        roleAwarded = 'president';
+      } else if (c.votes > 0 && c.position === 2 && !r2TiePresident && !r2TieVicePresident) {
+        qualified = true;
+        roleAwarded = 'vice_president';
+      } else if (c.votes > 0 && c.rank <= 2) {
+        qualified = true;
+        roleAwarded = c.rank === 1 ? 'president_tie' : 'vice_president_tie';
+      }
+    }
+
+    return {
+      ...c,
+      qualified,
+      role_awarded: roleAwarded,
+    };
+  });
+
+  return {
+    settings,
+    round,
+    total_votes: totalVotes,
+    total_codes: totalCodes,
+    used_codes: usedCodes,
+    turnout_percent: totalCodes > 0 ? Number(((usedCodes / totalCodes) * 100).toFixed(1)) : 0,
+    ties: {
+      round1_cutoff: r1TieAtCutoff,
+      round2_president: r2TiePresident,
+      round2_vice_president: r2TieVicePresident,
+    },
+    candidates,
+    updated_at: new Date().toISOString(),
+  };
+}

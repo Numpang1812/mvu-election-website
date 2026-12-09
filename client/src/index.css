@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --mvu-navy-950: #06102e;
+    --mvu-navy-900: #0b1f5b;
+    --mvu-navy-800: #13348b;
+    --mvu-blue-600: #1d4ed8;
+    --mvu-gold-500: #d4a017;
+    --mvu-gold-400: #f0be38;
+  }
+
+  html {
+    font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  html[lang='en'] {
+    font-family: 'Plus Jakarta Sans', 'Kantumruy Pro', system-ui, -apple-system, sans-serif;
+  }
+}
+
+.font-khmer {
+  font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', system-ui, sans-serif;
+}
+
+.font-latin {
+  font-family: 'Plus Jakarta Sans', 'Kantumruy Pro', system-ui, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle ceremonial kbach-inspired header pattern */
+.bg-ceremonial-navy {
+  background-color: #091a4d;
+  background-image:
+    radial-gradient(circle at 12% 20%, rgba(56, 189, 248, 0.18) 0%, transparent 45%),
+    radial-gradient(circle at 88% 15%, rgba(240, 190, 56, 0.16) 0%, transparent 42%),
+    linear-gradient(135deg, #07143b 0%, #0e266d 52%, #143792 100%);
+}
+
+.bg-projector-dark {
+  background-color: #050c24;
+  background-image:
+    radial-gradient(circle at 15% 10%, rgba(37, 99, 235, 0.22) 0%, transparent 40%),
+    radial-gradient(circle at 85% 12%, rgba(212, 160, 23, 0.14) 0%, transparent 38%),
+    linear-gradient(180deg, #050d26 0%, #08153a 55%, #06102d 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}
