@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +33,22 @@ export const db = createClient({
 });
 
 export const DB_MODE = dbMode;
+
+export function computeCodeTag(code, round) {
+  const normalized = String(code || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+  const secret =
+    process.env.CODE_TAG_SECRET ||
+    process.env.TURSO_AUTH_TOKEN ||
+    process.env.ADMIN_PASSCODE ||
+    'mvu2026-code-tag';
+  return crypto
+    .createHmac('sha256', `mvu-vote-tag-v1:${secret}`)
+    .update(`${round}:${normalized}`)
+    .digest('hex');
+}
 
 async function ensureColumn(table, name, definition) {
   const hasColumn = async () => (await db.execute(`PRAGMA table_info(${table})`)).rows.some((column) => column.name === name);
@@ -149,6 +166,7 @@ export async function initDatabase() {
         round INTEGER NOT NULL CHECK (round IN (1, 2)),
         candidate_id INTEGER NOT NULL,
         receipt_hash TEXT NOT NULL,
+        code_tag TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE
       )`,
@@ -157,6 +175,7 @@ export async function initDatabase() {
         round INTEGER NOT NULL CHECK (round IN (1, 2)),
         candidate_id INTEGER NOT NULL,
         receipt_hash TEXT NOT NULL,
+        code_tag TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE
       )`,
@@ -171,6 +190,15 @@ export async function initDatabase() {
   await ensureSettingsStatusCheck();
   await ensureColumn('official_code_attendees', 'attendee_number', 'INTEGER CHECK (attendee_number > 0)');
   await ensureColumn('official_codes', 'label', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn('votes', 'code_tag', 'TEXT');
+  await ensureColumn('test_votes', 'code_tag', 'TEXT');
+  await db.batch(
+    [
+      'CREATE INDEX IF NOT EXISTS idx_votes_round_code_tag ON votes(round, code_tag)',
+      'CREATE INDEX IF NOT EXISTS idx_test_votes_round_code_tag ON test_votes(round, code_tag)',
+    ],
+    'write'
+  );
 
   // Ensure singleton settings row exists (initial state: not_started)
   await db.execute({

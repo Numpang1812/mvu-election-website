@@ -554,6 +554,36 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
 
     const local = await api('/api/admin/codes?round=1', { admin: true });
     assert.ok(local.data.codes.every((code) => !code.attendee_name));
+
+    // When Round 1 is open, verifying an assigned official code greets the participant by name
+    await api('/api/admin/settings', {
+      method: 'PATCH',
+      prod: true,
+      admin: true,
+      body: { active_round: 1, status: 'open' },
+    });
+    await api(`/api/admin/codes/${assigned.id}`, {
+      method: 'PATCH',
+      prod: true,
+      admin: true,
+      body: { round: 1, is_used: false },
+    });
+    const verifyAssigned = await api('/api/verify-code', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE01' },
+    });
+    assert.equal(verifyAssigned.data.valid, true);
+    assert.equal(verifyAssigned.data.voter_name, 'សយ ពិសិដ្ឋ');
+    assert.equal(verifyAssigned.data.voter_alias, 'Soy Piseth');
+
+    const verifyUnassigned = await api('/api/verify-code', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE02' },
+    });
+    assert.equal(verifyUnassigned.data.valid, true);
+    assert.equal(verifyUnassigned.data.voter_name, null);
   });
 
   it('adds a participant and assigns one new official code', async () => {
@@ -606,6 +636,92 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     const remaining = (await list()).data.codes.filter((row) => named.data.codes.includes(row.code));
     assert.equal(remaining.length, 1);
     assert.equal(remaining[0].id, batch[2].id);
+  });
+
+  it('voids a stolen-code vote when admin marks the code available again', async () => {
+    await api('/api/admin/reset-round', {
+      method: 'POST',
+      prod: true,
+      admin: true,
+      body: { round: 1, confirm: 'RESET' },
+    });
+    await api('/api/admin/settings', {
+      method: 'PATCH',
+      prod: true,
+      admin: true,
+      body: { active_round: 1, status: 'open' },
+    });
+
+    const ballot = await api('/api/election', { prod: true });
+    const candA = ballot.data.candidates[0].id;
+    const candB = ballot.data.candidates[1].id;
+    const candC = ballot.data.candidates[2].id;
+
+    // Legitimate voter 1 casts a vote with OFFCODE01 (must remain untouched)
+    const legitVote = await api('/api/vote', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE01', candidateId: candC },
+    });
+    assert.equal(legitVote.status, 201);
+
+    // Thief uses stolen OFFCODE02 to vote for candA
+    const stolenVote = await api('/api/vote', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE02', candidateId: candA },
+    });
+    assert.equal(stolenVote.status, 201);
+
+    // Rightful owner of OFFCODE02 gets blocked
+    const blockedOwner = await api('/api/vote', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE02', candidateId: candB },
+    });
+    assert.equal(blockedOwner.status, 409);
+    assert.equal(blockedOwner.data.error, 'CODE_ALREADY_USED');
+
+    const beforeUndo = await api('/api/results?round=1', { prod: true });
+    assert.equal(beforeUndo.data.total_votes, 2);
+    assert.equal(beforeUndo.data.candidates.find((c) => c.id === candA).votes, 1);
+    assert.equal(beforeUndo.data.candidates.find((c) => c.id === candC).votes, 1);
+
+    // Raw DB stores only HMAC code_tag (never plaintext code)
+    const rawVoteRows = await db.execute('SELECT code_tag FROM votes WHERE round = 1');
+    assert.equal(rawVoteRows.rows.length, 2);
+    assert.ok(rawVoteRows.rows.every((r) => /^[0-9a-f]{64}$/.test(String(r.code_tag))));
+
+    // Admin clicks "Make Available" on OFFCODE02 -> voids thief's vote atomically
+    const codesList = await api('/api/admin/codes?round=1', { prod: true, admin: true });
+    const stolenRow = codesList.data.codes.find((c) => c.code === 'OFFCODE02');
+    const restoreRes = await api(`/api/admin/codes/${stolenRow.id}`, {
+      method: 'PATCH',
+      prod: true,
+      admin: true,
+      body: { round: 1, is_used: false },
+    });
+    assert.equal(restoreRes.status, 200);
+    assert.equal(restoreRes.data.voided_votes, 1);
+
+    const afterUndo = await api('/api/results?round=1', { prod: true });
+    assert.equal(afterUndo.data.total_votes, 1);
+    assert.equal(afterUndo.data.candidates.find((c) => c.id === candA).votes, 0);
+    assert.equal(afterUndo.data.candidates.find((c) => c.id === candC).votes, 1);
+
+    // Rightful owner now casts their real vote for candB
+    const ownerVote = await api('/api/vote', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE02', candidateId: candB },
+    });
+    assert.equal(ownerVote.status, 201);
+
+    const finalResults = await api('/api/results?round=1', { prod: true });
+    assert.equal(finalResults.data.total_votes, 2);
+    assert.equal(finalResults.data.candidates.find((c) => c.id === candA).votes, 0);
+    assert.equal(finalResults.data.candidates.find((c) => c.id === candB).votes, 1);
+    assert.equal(finalResults.data.candidates.find((c) => c.id === candC).votes, 1);
   });
 
   it('serves API cleanly via Vercel api/index.js serverless handler', async () => {

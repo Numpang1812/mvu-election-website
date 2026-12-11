@@ -466,12 +466,18 @@ export default function AdminPage() {
     const key = `${codeObj.round}-${codeObj.id}`;
     setTogglingCodeKey(key);
     try {
-      await adminRequest(`/codes/${codeObj.id}`, passcode, {
+      const res = await adminRequest(`/codes/${codeObj.id}`, passcode, {
         method: 'PATCH',
         body: JSON.stringify({ round: codeObj.round, is_used: nextIsUsed }),
       });
       await fetchAll();
-      showToast(nextIsUsed ? a.toastCodeRevoked : a.toastCodeReenabled);
+      showToast(
+        nextIsUsed
+          ? a.toastCodeRevoked
+          : res?.voided_votes > 0
+          ? a.toastCodeReenabledVoteVoided
+          : a.toastCodeReenabled
+      );
     } catch {
       showToast(a.toastCodeToggleFail, 'error');
     } finally {

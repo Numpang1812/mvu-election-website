@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { db, DB_MODE, getSettings, getResultsData } from '../db.js';
+import { db, DB_MODE, getSettings, getResultsData, computeCodeTag } from '../db.js';
 import { isLocalhostRequest } from '../envMode.js';
 import { broadcastUpdate } from '../sse.js';
 
@@ -605,7 +605,9 @@ router.post('/codes/delete-batch', async (req, res) => {
 });
 
 // Revoke an unused code (is_used = true) or make a used/revoked code available again (is_used = false)
+// When making a code available again, atomically voids any vote recorded with its salted HMAC code_tag.
 router.patch('/codes/:id', async (req, res) => {
+  let tx;
   try {
     const useTestCodes = isLocalhostRequest(req);
     const id = Number(req.params.id);
@@ -621,25 +623,53 @@ router.patch('/codes/:id', async (req, res) => {
 
     const usedVal = isUsed ? 1 : 0;
     const usedAt = isUsed ? new Date().toISOString() : null;
+    const isOfficialR1 = round === 1 && !useTestCodes;
+    const votesTable = useTestCodes ? 'test_votes' : 'votes';
 
-    const result =
-      round === 1 && !useTestCodes
-        ? await db.execute({
-            sql: 'UPDATE official_codes SET is_used = ? WHERE id = ?',
-            args: [usedVal, id],
-          })
-        : await db.execute({
-            sql: 'UPDATE voting_codes SET is_used = ?, used_at = ? WHERE id = ? AND round = ?',
-            args: [usedVal, usedAt, id, round],
-          });
+    tx = await db.transaction('write');
+    const lookupRes = isOfficialR1
+      ? await tx.execute({
+          sql: 'SELECT code FROM official_codes WHERE id = ?',
+          args: [id],
+        })
+      : await tx.execute({
+          sql: 'SELECT code FROM voting_codes WHERE id = ? AND round = ?',
+          args: [id, round],
+        });
 
-    if (result.rowsAffected === 0) {
+    const codeRow = lookupRes.rows[0];
+    if (!codeRow) {
+      await tx.rollback();
       return res.status(404).json({ error: 'CODE_NOT_FOUND' });
     }
 
+    if (isOfficialR1) {
+      await tx.execute({
+        sql: 'UPDATE official_codes SET is_used = ? WHERE id = ?',
+        args: [usedVal, id],
+      });
+    } else {
+      await tx.execute({
+        sql: 'UPDATE voting_codes SET is_used = ?, used_at = ? WHERE id = ? AND round = ?',
+        args: [usedVal, usedAt, id, round],
+      });
+    }
+
+    let voidedVotes = 0;
+    if (!isUsed) {
+      const codeTag = computeCodeTag(String(codeRow.code), round);
+      const delRes = await tx.execute({
+        sql: `DELETE FROM ${votesTable} WHERE round = ? AND code_tag = ?`,
+        args: [round, codeTag],
+      });
+      voidedVotes = Number(delRes.rowsAffected ?? 0);
+    }
+
+    await tx.commit();
     broadcastUpdate('results');
-    res.json({ ok: true, id, round, is_used: isUsed });
+    res.json({ ok: true, id, round, is_used: isUsed, voided_votes: voidedVotes });
   } catch (err) {
+    if (tx && !tx.closed) await tx.rollback();
     console.error('[ADMIN] PATCH /codes/:id error:', err);
     res.status(500).json({ error: 'SERVER_ERROR' });
   }

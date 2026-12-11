@@ -14,6 +14,7 @@ import {
   Lock,
   BarChart3,
   Loader2,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react';
@@ -38,6 +39,7 @@ export default function VotePage() {
   const [codeStatus, setCodeStatus] = useState(null); // null | 'checking' | 'valid' | 'invalid'
   const [codeReason, setCodeReason] = useState(null);
   const [codeError, setCodeError] = useState('');
+  const [voterProfile, setVoterProfile] = useState(null);
 
   const [selectedId, setSelectedId] = useState(null);
   const [search, setSearch] = useState('');
@@ -91,6 +93,7 @@ export default function VotePage() {
           setCodeStatus(null);
           setCodeReason(null);
           setCodeError('');
+          setVoterProfile(null);
         }
         return data;
       });
@@ -121,6 +124,7 @@ export default function VotePage() {
       setCodeStatus('checking');
       setCodeReason(null);
       setCodeError('');
+      setVoterProfile(null);
       try {
         const res = await verifyVotingCode(cleaned);
         if (res.valid) {
@@ -128,6 +132,11 @@ export default function VotePage() {
           setCodeStatus('valid');
           setCodeReason(null);
           setCodeError('');
+          setVoterProfile(
+            res.voter_name
+              ? { name: res.voter_name, alias: res.voter_alias || '' }
+              : null
+          );
           return true;
         }
         setCodeStatus('invalid');
@@ -234,6 +243,7 @@ export default function VotePage() {
     setCodeStatus(null);
     setCodeReason(null);
     setCodeError('');
+    setVoterProfile(null);
     setSelectedId(null);
     setSearch('');
     setSubmitError('');
@@ -395,6 +405,7 @@ export default function VotePage() {
                         setCodeStatus(null);
                         setCodeReason(null);
                         setCodeError('');
+                        setVoterProfile(null);
                       }
                     }}
                     onKeyDown={(e) => {
@@ -426,6 +437,7 @@ export default function VotePage() {
                         setCodeStatus(null);
                         setCodeReason(null);
                         setCodeError('');
+                        setVoterProfile(null);
                         codeInputRef.current?.focus();
                       }}
                       className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 cursor-pointer"
@@ -454,15 +466,42 @@ export default function VotePage() {
               </div>
 
               {/* Verification feedback */}
-              {codeStatus === 'valid' && (
-                <div
-                  role="status"
-                  className="mt-3 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm font-semibold text-emerald-900"
-                >
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{t.codeVerified}</span>
-                </div>
-              )}
+              {codeStatus === 'valid' &&
+                (voterProfile ? (
+                  <div
+                    role="status"
+                    className="mt-3.5 rounded-2xl border border-emerald-300 bg-gradient-to-r from-emerald-50 via-amber-50/60 to-emerald-50 px-4 py-3.5 shadow-xs"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-400/25 border border-amber-400/50 text-amber-700">
+                        <Sparkles className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug break-words">
+                          {t.welcomePrefix}{' '}
+                          <span className="text-blue-900">
+                            {lang === 'en' && voterProfile.alias
+                              ? voterProfile.alias
+                              : voterProfile.name}
+                          </span>
+                          !
+                        </p>
+                        <p className="mt-0.5 flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-emerald-800">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                          <span>{t.codeVerified}</span>
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    role="status"
+                    className="mt-3 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm font-semibold text-emerald-900"
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{t.codeVerified}</span>
+                  </div>
+                ))}
 
               {codeStatus === 'invalid' && codeError && (
                 <div

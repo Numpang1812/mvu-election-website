@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { db, getSettings, getResultsData } from '../db.js';
+import { db, getSettings, getResultsData, computeCodeTag } from '../db.js';
 import { isLocalhostRequest } from '../envMode.js';
 import { registerSseClient, broadcastUpdate } from '../sse.js';
 
@@ -83,11 +83,14 @@ router.post('/verify-code', async (req, res) => {
     if (settings.active_round === 1) {
       const codeRes = useTestCodes
         ? await db.execute({
-            sql: 'SELECT id, is_used, used_at FROM voting_codes WHERE code = ? AND round = 1',
+            sql: 'SELECT id, is_used, used_at, label FROM voting_codes WHERE code = ? AND round = 1',
             args: [code],
           })
         : await db.execute({
-            sql: 'SELECT id, is_used FROM official_codes WHERE code = ?',
+            sql: `SELECT c.id, c.is_used, a.attendee_name, a.search_alias
+                  FROM official_codes c
+                  LEFT JOIN official_code_attendees a ON a.code_id = c.id
+                  WHERE c.code = ?`,
             args: [code],
           });
       const row = codeRes.rows[0];
@@ -113,7 +116,20 @@ router.post('/verify-code', async (req, res) => {
           used_at: row.used_at ? String(row.used_at) : null,
         });
       }
-      return res.json({ valid: true, round: 1 });
+      const voterName = useTestCodes
+        ? row.label
+          ? String(row.label)
+          : null
+        : row.attendee_name
+        ? String(row.attendee_name)
+        : null;
+      const voterAlias = !useTestCodes && row.search_alias ? String(row.search_alias) : null;
+      return res.json({
+        valid: true,
+        round: 1,
+        voter_name: voterName,
+        voter_alias: voterAlias,
+      });
     }
 
     // Round 2 codes live in voting_codes (round = 2)
@@ -280,12 +296,13 @@ router.post('/vote', async (req, res) => {
         }
       }
 
-      // Decoupled anonymous vote record (localhost writes to test_votes; prod writes to votes)
+      // Salted HMAC code_tag allows voiding a stolen-code vote without storing plaintext code_id
       const votesTable = useTestCodes ? 'test_votes' : 'votes';
+      const codeTag = computeCodeTag(code, round);
       await tx.execute({
-        sql: `INSERT INTO ${votesTable} (round, candidate_id, receipt_hash, created_at)
-              VALUES (?, ?, ?, ?)`,
-        args: [round, candidateId, receiptHash, votedAt],
+        sql: `INSERT INTO ${votesTable} (round, candidate_id, receipt_hash, code_tag, created_at)
+              VALUES (?, ?, ?, ?, ?)`,
+        args: [round, candidateId, receiptHash, codeTag, votedAt],
       });
 
       await tx.commit();
