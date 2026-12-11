@@ -384,6 +384,7 @@ router.delete('/candidates/:id', async (req, res) => {
 // Localhost (useTestCodes): Round 1 uses `voting_codes WHERE round = 1` (never touches `official_codes`)
 // Production (!useTestCodes): Round 1 uses `official_codes`
 router.get('/codes', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   try {
     const useTestCodes = isLocalhostRequest(req);
     const round = req.query.round ? Number(req.query.round) : null;
@@ -407,7 +408,10 @@ router.get('/codes', async (req, res) => {
         }
       } else {
         const r1Res = await db.execute(
-          'SELECT id, code, is_used FROM official_codes ORDER BY is_used ASC, id ASC'
+          `SELECT c.id, c.code, c.is_used, a.attendee_name, a.search_alias, a.organization
+           FROM official_codes c
+           LEFT JOIN official_code_attendees a ON a.code_id = c.id
+           ORDER BY c.is_used ASC, c.id ASC`
         );
         for (const r of r1Res.rows) {
           codes.push({
@@ -415,6 +419,9 @@ router.get('/codes', async (req, res) => {
             code: String(r.code),
             round: 1,
             label: '',
+            attendee_name: r.attendee_name ?? null,
+            attendee_search_alias: r.search_alias ?? null,
+            organization: r.organization ?? null,
             is_used: Number(r.is_used) === 1,
             used_at: null,
             created_at: null,

@@ -493,6 +493,28 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     assert.equal(closeR2.data.settings.status, 'closed');
   });
 
+  it('shows attendee assignments only in the authenticated official code list', async () => {
+    await db.execute({
+      sql: `INSERT INTO official_code_attendees (code_id, attendee_name, search_alias, organization)
+            SELECT id, ?, ?, ? FROM official_codes WHERE code = ?`,
+      args: ['សយ ពិសិដ្ឋ', 'Soy Piseth', 'MVU', 'OFFCODE01'],
+    });
+
+    const unauthorized = await api('/api/admin/codes?round=1', { prod: true });
+    assert.equal(unauthorized.status, 401);
+
+    const official = await api('/api/admin/codes?round=1', { prod: true, admin: true });
+    const assigned = official.data.codes.find((code) => code.code === 'OFFCODE01');
+    const unassigned = official.data.codes.find((code) => code.code === 'OFFCODE02');
+    assert.equal(assigned.attendee_name, 'សយ ពិសិដ្ឋ');
+    assert.equal(assigned.attendee_search_alias, 'Soy Piseth');
+    assert.equal(assigned.organization, 'MVU');
+    assert.equal(unassigned.attendee_name, null);
+
+    const local = await api('/api/admin/codes?round=1', { admin: true });
+    assert.ok(local.data.codes.every((code) => !code.attendee_name));
+  });
+
   it('serves API cleanly via Vercel api/index.js serverless handler', async () => {
     const http = await import('node:http');
     const { default: handler } = await import('../api/index.js');

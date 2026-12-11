@@ -303,7 +303,7 @@ export const translations = {
       commenceR2ConfirmSuffix: 'រូបដែលបានជ្រើសរើស?',
       toastNoSelectedR2: 'សូមធីកជ្រើសរើសបេក្ខភាពយ៉ាងតិច ១ រូប។',
 
-      codeSearchPlaceholder: 'ស្វែងរកលេខកូដ ឧ. A0SH...',
+      codeSearchPlaceholder: 'ស្វែងរកឈ្មោះ ស្ថាប័ន ឬលេខកូដ',
       statTotalCodes: 'លេខកូដសរុប',
       statAvailableCodes: 'មិនទាន់ប្រើ (អាចប្រើបាន)',
       statUsedCodes: 'ប្រើរួច / ដកសិទ្ធិ',
@@ -613,7 +613,7 @@ export const translations = {
       commenceR2ConfirmSuffix: 'selected candidates?',
       toastNoSelectedR2: 'Please select at least 1 candidate.',
 
-      codeSearchPlaceholder: 'Search code e.g. A0SH...',
+      codeSearchPlaceholder: 'Search name, organization, or code',
       statTotalCodes: 'Total Codes',
       statAvailableCodes: 'Available (Unused)',
       statUsedCodes: 'Used / Revoked',

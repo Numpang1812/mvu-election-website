@@ -95,6 +95,10 @@ const EMPTY_FORM = {
   in_round_2: false,
 };
 
+function normalizeCodeSearch(value) {
+  return value.normalize('NFKC').toLowerCase().replace(/[\s\u200b\u200c\u200d]+/gu, '');
+}
+
 export default function AdminPage() {
   const { lang, setLang, t, num } = useLang();
   const a = t.admin;
@@ -456,14 +460,12 @@ export default function AdminPage() {
   );
 
   const filteredCodes = useMemo(() => {
-    const q = codeSearch.trim().toUpperCase();
+    const q = normalizeCodeSearch(codeSearch);
     return codesInCurrentRound.filter((c) => {
       if (codeFilter === 'unused' && c.is_used) return false;
       if (codeFilter === 'used' && !c.is_used) return false;
-      if (q && !c.code.toUpperCase().includes(q) && !c.label.toUpperCase().includes(q)) {
-        return false;
-      }
-      return true;
+      return !q || [c.code, c.label, c.attendee_name, c.attendee_search_alias, c.organization]
+        .some((value) => value && normalizeCodeSearch(value).includes(q));
     });
   }, [codesInCurrentRound, codeFilter, codeSearch]);
 
@@ -1595,6 +1597,7 @@ export default function AdminPage() {
                         value={codeSearch}
                         onChange={(e) => setCodeSearch(e.target.value)}
                         placeholder={a.codeSearchPlaceholder}
+                        aria-label={a.codeSearchPlaceholder}
                         className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs placeholder:font-khmer focus:outline-none focus:border-blue-600"
                       />
                     </div>
@@ -1637,6 +1640,12 @@ export default function AdminPage() {
                             </span>
                             {c.label && <span className="text-slate-500 truncate">{c.label}</span>}
                           </div>
+                          {c.attendee_name && (
+                            <div className="mt-2 text-xs leading-relaxed">
+                              <p className="break-words font-semibold text-slate-900">{c.attendee_name}</p>
+                              <p className="text-slate-600">{c.organization}</p>
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">

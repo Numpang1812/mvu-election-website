@@ -70,6 +70,12 @@ export async function initDatabase() {
         code TEXT NOT NULL UNIQUE,
         is_used INTEGER NOT NULL DEFAULT 0 CHECK (is_used IN (0, 1))
       )`,
+      `CREATE TABLE IF NOT EXISTS official_code_attendees (
+        code_id INTEGER PRIMARY KEY REFERENCES official_codes(id) ON DELETE CASCADE,
+        attendee_name TEXT NOT NULL,
+        search_alias TEXT NOT NULL DEFAULT '',
+        organization TEXT NOT NULL CHECK (organization IN ('Unlisted', 'UME', 'MVU'))
+      )`,
       `CREATE TABLE IF NOT EXISTS voting_codes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         code TEXT NOT NULL UNIQUE,
