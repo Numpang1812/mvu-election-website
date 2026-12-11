@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Radio,
+  RefreshCw,
   CheckCircle2,
   Loader2,
 } from 'lucide-react';
@@ -28,7 +29,10 @@ export default function ResultsPage() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [clock, setClock] = useState(() => new Date());
 
-  const { data, connected } = useLiveResults({ round: selectedRound, paused });
+  const { data, connected, isRefreshing, secondsToNext, refreshNow } = useLiveResults({
+    round: selectedRound,
+    paused,
+  });
 
   useEffect(() => {
     const id = setInterval(() => setClock(new Date()), 1000);
@@ -89,6 +93,17 @@ export default function ResultsPage() {
                   <Radio className={`w-3 h-3 ${!paused && connected ? 'animate-pulse' : ''}`} />
                   {paused ? t.pausedLabel : t.liveLabel}
                 </span>
+                <button
+                  type="button"
+                  onClick={refreshNow}
+                  disabled={isRefreshing}
+                  title={t.refreshNowTitle}
+                  aria-label={t.refreshNowTitle}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white/10 hover:bg-white/20 text-blue-100 border border-white/15 tabular-nums transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 text-amber-300 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <span>{paused ? '—' : `${num(secondsToNext)}${t.secUnit}`}</span>
+                </button>
               </div>
               <h1 className="text-lg sm:text-2xl font-bold text-white leading-tight mt-0.5">
                 {t.resultsTitle}

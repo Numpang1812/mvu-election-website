@@ -104,6 +104,8 @@ export const translations = {
     // Live Results Page
     liveLabel: 'ផ្សាយផ្ទាល់',
     pausedLabel: 'បានផ្អាក',
+    refreshNowTitle: 'ធ្វើបច្ចុប្បន្នភាពឥឡូវនេះ (ស្វ័យប្រវត្តិរៀងរាល់ ១០ វិនាទី)',
+    secUnit: 'វិ',
     resultsTitle: 'លទ្ធផលការបោះឆ្នោតផ្សាយផ្ទាល់',
     totalVotes: 'សំឡេងឆ្នោតសរុប',
     voterTurnout: 'អត្រាអ្នកបោះឆ្នោត',
@@ -443,6 +445,8 @@ export const translations = {
 
     liveLabel: 'LIVE',
     pausedLabel: 'PAUSED',
+    refreshNowTitle: 'Refresh now (auto-fetches every 10s)',
+    secUnit: 's',
     resultsTitle: 'Live Election Results',
     totalVotes: 'Total Votes Cast',
     voterTurnout: 'Voter Turnout',

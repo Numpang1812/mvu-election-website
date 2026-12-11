@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 async function apiRequest(url, options = {}) {
   const { headers: customHeaders, ...restOptions } = options;
@@ -40,7 +40,7 @@ export function submitVote(code, candidateId) {
 
 export function fetchResults(round) {
   const query = round ? `?round=${round}` : '';
-  return apiRequest(`/api/results${query}`);
+  return apiRequest(`/api/results${query}`, { cache: 'no-store' });
 }
 
 // Admin helpers
@@ -61,91 +61,130 @@ export function adminRequest(path, passcode, options = {}) {
   });
 }
 
-// Real-time live results hook: uses SSE on persistent Node hosts, 3s polling on Vercel serverless
-export function useLiveResults({ round = null, paused = false } = {}) {
+export const RESULTS_POLL_INTERVAL_MS = 10000;
+
+// Real-time live results hook: auto-fetches every 10s (+ SSE push on persistent Node hosts)
+export function useLiveResults({
+  round = null,
+  paused = false,
+  intervalMs = RESULTS_POLL_INTERVAL_MS,
+} = {}) {
+  const intervalSecs = Math.max(1, Math.round(intervalMs / 1000));
   const [data, setData] = useState(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [secondsToNext, setSecondsToNext] = useState(intervalSecs);
   const pausedRef = useRef(paused);
+  const prevPausedRef = useRef(paused);
+  const mountedRef = useRef(true);
+  const remainingRef = useRef(intervalSecs);
   pausedRef.current = paused;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const pullLatest = useCallback(async () => {
+    if (!mountedRef.current) return null;
+    setIsRefreshing(true);
+    try {
+      const res = await fetchResults(round);
+      if (!mountedRef.current) return null;
+      remainingRef.current = intervalSecs;
+      setData(res);
+      setConnected(true);
+      setError(null);
+      setSecondsToNext(intervalSecs);
+      return res;
+    } catch (err) {
+      if (!mountedRef.current) return null;
+      remainingRef.current = intervalSecs;
+      setConnected(false);
+      setError(err.message);
+      setSecondsToNext(intervalSecs);
+      return null;
+    } finally {
+      if (mountedRef.current) {
+        setIsRefreshing(false);
+      }
+    }
+  }, [round, intervalSecs]);
 
   useEffect(() => {
     let active = true;
     let es = null;
-    let poll = null;
     const query = round ? `?round=${round}` : '';
-
-    const startPolling = (intervalMs) => {
-      poll = setInterval(() => {
-        if (!active || pausedRef.current) return;
-        if (es && es.readyState === EventSource.OPEN) return;
-        fetchResults(round)
-          .then((res) => {
-            if (active) {
-              setData(res);
-              setConnected(true);
-              setError(null);
-            }
-          })
-          .catch((err) => {
-            if (active) {
-              setConnected(false);
-              setError(err.message);
-            }
-          });
-      }, intervalMs);
-    };
+    remainingRef.current = intervalSecs;
+    setSecondsToNext(intervalSecs);
 
     fetchResults(round)
       .then((res) => {
-        if (!active) return;
+        if (!active || !mountedRef.current) return;
+        remainingRef.current = intervalSecs;
         setData(res);
         setConnected(true);
         setError(null);
+        setSecondsToNext(intervalSecs);
 
-        if (res.serverless) {
-          startPolling(3000);
-          return;
-        }
+        if (res.serverless) return;
 
         es = new EventSource(`/api/results/stream${query}`);
         es.onopen = () => {
-          if (active) setConnected(true);
+          if (active && mountedRef.current) setConnected(true);
         };
         es.addEventListener('results', (event) => {
-          if (!active || pausedRef.current) return;
+          if (!active || !mountedRef.current || pausedRef.current) return;
           try {
             const parsed = JSON.parse(event.data);
+            remainingRef.current = intervalSecs;
             setData(parsed);
             setError(null);
+            setSecondsToNext(intervalSecs);
           } catch {
             // ignore parse errors
           }
         });
         es.onerror = () => {
-          if (active) setConnected(false);
+          if (active && mountedRef.current) setConnected(false);
         };
-        startPolling(6000);
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || !mountedRef.current) return;
         setError(err.message);
         setConnected(false);
-        startPolling(4000);
       });
+
+    // 1-second tick drives countdown and triggers 10s auto-fetch outside state updaters
+    const tick = setInterval(() => {
+      if (!active || pausedRef.current) return;
+      if (remainingRef.current <= 1) {
+        remainingRef.current = intervalSecs;
+        setSecondsToNext(intervalSecs);
+        pullLatest();
+      } else {
+        remainingRef.current -= 1;
+        setSecondsToNext(remainingRef.current);
+      }
+    }, 1000);
 
     return () => {
       active = false;
       es?.close();
-      if (poll) clearInterval(poll);
+      clearInterval(tick);
     };
-  }, [round]);
+  }, [round, intervalSecs, pullLatest]);
 
-  const refreshNow = async () => {
-    const res = await fetchResults(round);
-    setData(res);
-    return res;
-  };
+  // Immediately fetch fresh results when user resumes from pause
+  useEffect(() => {
+    if (prevPausedRef.current && !paused) {
+      pullLatest();
+    }
+    prevPausedRef.current = paused;
+  }, [paused, pullLatest]);
 
-  return { data, connected, error, refreshNow };
+  return { data, connected, error, isRefreshing, secondsToNext, refreshNow: pullLatest };
 }

@@ -30,4 +30,22 @@ describe('client adminRequest header merging', () => {
     assert.equal(captured.init.headers['Content-Type'], 'application/json');
     assert.equal(captured.init.headers['x-admin-passcode'], 'secret-123');
   });
+
+  it('fetches live results with cache: no-store and 10s polling interval', async () => {
+    let captured;
+    globalThis.fetch = async (url, init) => {
+      captured = { url, init };
+      return new Response(JSON.stringify({ round: 1, candidates: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const mod = await import('../client/src/api/client.js');
+    assert.equal(mod.RESULTS_POLL_INTERVAL_MS, 10000);
+    await mod.fetchResults(2);
+
+    assert.equal(captured.url, '/api/results?round=2');
+    assert.equal(captured.init.cache, 'no-store');
+  });
 });

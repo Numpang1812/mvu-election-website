@@ -36,6 +36,7 @@ import { verifyAdminPasscode, adminRequest } from '../api/client';
 import { useLang } from '../context/LanguageContext';
 import CandidateAvatar from '../components/CandidateAvatar';
 import HeaderLogos from '../components/HeaderLogos';
+import { buildCodesCsvRows, getCodeDisplayName, serializeCsv } from '../utils/codeExport';
 
 // Client-side square crop + JPEG compress (320x320) so photos persist directly inside Turso DB
 function compressImageFile(file, size = 320, quality = 0.82) {
@@ -63,17 +64,7 @@ function compressImageFile(file, size = 320, quality = 0.82) {
 }
 
 function downloadCsv(filename, rows) {
-  const escaped = rows
-    .map((r) =>
-      r
-        .map((cell) => {
-          const s = String(cell ?? '');
-          return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-        })
-        .join(',')
-    )
-    .join('\n');
-  const blob = new Blob(['\uFEFF' + escaped], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob([serializeCsv(rows)], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -569,18 +560,7 @@ export default function AdminPage() {
   };
 
   const handleExportCodesCsv = () => {
-    const baseUrl = window.location.origin;
-    const rows = [
-      ['Code', 'Round', 'Status', 'Label', 'Direct Voting Link', 'Used At'],
-      ...filteredCodes.map((c) => [
-        c.code,
-        `Round ${c.round}`,
-        c.is_used ? 'Used' : 'Unused',
-        c.label,
-        `${baseUrl}/?code=${c.code}`,
-        c.used_at || '',
-      ]),
-    ];
+    const rows = buildCodesCsvRows(filteredCodes, window.location.origin);
     downloadCsv(`mvuac-codes-round${codeRoundTab}.csv`, rows);
   };
 
@@ -2068,29 +2048,68 @@ export default function AdminPage() {
       </div>
 
       {/* PRINT-ONLY CUT-OUT VOTING SLIPS (for handing out at Sakura Buffet tables!) */}
-      <div className="hidden print-only p-4 bg-white text-slate-900">
-        <h2 className="text-base font-bold mb-3">
-          {a.printTitlePrefix}
-          {num(codeRoundTab)} ({num(unusedCodesCurrentRound.length)} {a.printUnusedLabel})
-        </h2>
-        <div className="grid grid-cols-3 gap-3">
-          {unusedCodesCurrentRound.map((c) => (
-            <div
-              key={`${c.round}-${c.id}`}
-              className="border border-dashed border-slate-500 rounded-lg p-3 text-center break-inside-avoid"
-            >
-              <p className="text-[11px] font-bold text-slate-700">
-                {a.printSlipHeader}
-                {num(codeRoundTab)}
-              </p>
-              <p className="my-2 text-lg font-latin font-extrabold tracking-widest border border-slate-300 rounded py-1 bg-slate-50">
-                {c.code}
-              </p>
-              <p className="text-[10px] text-slate-500 break-all">{window.location.origin}</p>
+      {(() => {
+        const printableCodes = codeFilter === 'used' ? filteredCodes : selectableCodes;
+        return (
+          <div className="hidden print-only p-4 bg-white text-slate-900">
+            <h2 className="text-base font-bold mb-3">
+              {a.printTitlePrefix}
+              {num(codeRoundTab)} ({num(printableCodes.length)}{' '}
+              {codeFilter === 'used' ? a.filterUsed : a.printUnusedLabel})
+            </h2>
+            <div className="grid grid-cols-3 gap-3">
+              {printableCodes.map((c) => {
+                const slipName = getCodeDisplayName(c);
+                const metaParts = [
+                  c.attendee_number != null ? `#${num(c.attendee_number)}` : null,
+                  c.organization || null,
+                ].filter(Boolean);
+                return (
+                  <div
+                    key={`${c.round}-${c.id}`}
+                    className="border border-dashed border-slate-500 rounded-lg p-3 text-center break-inside-avoid flex flex-col justify-between"
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-slate-600">
+                      <span className="truncate">
+                        {a.printSlipHeader}
+                        {num(codeRoundTab)}
+                      </span>
+                      {metaParts.length > 0 && (
+                        <span className="shrink-0 font-semibold text-slate-700">
+                          {metaParts.join(' • ')}
+                        </span>
+                      )}
+                    </div>
+
+                    {slipName && (
+                      <div className="mt-1.5">
+                        <p className="text-xs font-bold text-slate-950 leading-snug break-words">
+                          {slipName}
+                        </p>
+                        {c.attendee_search_alias && (
+                          <p
+                            lang="en"
+                            className="text-[10px] text-slate-600 leading-tight mt-0.5 break-words"
+                          >
+                            {c.attendee_search_alias}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    <p className="my-2 text-lg font-latin font-extrabold tracking-widest border border-slate-300 rounded py-1 bg-slate-50">
+                      {c.code}
+                    </p>
+                    <p className="text-[10px] text-slate-500 break-all">
+                      {window.location.origin}
+                    </p>
+                  </div>
+                );
+              })}
             </div>
-          ))}
-        </div>
-      </div>
+          </div>
+        );
+      })()}
 
       {/* Candidate Create / Edit Modal */}
       {candModalOpen && (
