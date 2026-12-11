@@ -33,6 +33,17 @@ export const db = createClient({
 
 export const DB_MODE = dbMode;
 
+async function ensureColumn(table, name, definition) {
+  const hasColumn = async () => (await db.execute(`PRAGMA table_info(${table})`)).rows.some((column) => column.name === name);
+  if (await hasColumn()) return;
+  try {
+    await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+  } catch (error) {
+    // Multiple serverless instances can run the migration concurrently.
+    if (!(await hasColumn())) throw error;
+  }
+}
+
 export async function initDatabase() {
   await db.batch(
     [
@@ -68,6 +79,7 @@ export async function initDatabase() {
       `CREATE TABLE IF NOT EXISTS official_codes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         code TEXT NOT NULL UNIQUE,
+        label TEXT NOT NULL DEFAULT '',
         is_used INTEGER NOT NULL DEFAULT 0 CHECK (is_used IN (0, 1))
       )`,
       `CREATE TABLE IF NOT EXISTS official_code_attendees (
@@ -110,16 +122,8 @@ export async function initDatabase() {
     'write'
   );
 
-  const attendeeColumns = 'PRAGMA table_info(official_code_attendees)';
-  if (!(await db.execute(attendeeColumns)).rows.some((column) => column.name === 'attendee_number')) {
-    try {
-      await db.execute(`ALTER TABLE official_code_attendees
-        ADD COLUMN attendee_number INTEGER CHECK (attendee_number > 0)`);
-    } catch (error) {
-      // Another instance may have added the column while this instance was starting.
-      if (!(await db.execute(attendeeColumns)).rows.some((column) => column.name === 'attendee_number')) throw error;
-    }
-  }
+  await ensureColumn('official_code_attendees', 'attendee_number', 'INTEGER CHECK (attendee_number > 0)');
+  await ensureColumn('official_codes', 'label', "TEXT NOT NULL DEFAULT ''");
 
   // Ensure singleton settings row exists
   await db.execute({

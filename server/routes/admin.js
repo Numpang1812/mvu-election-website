@@ -410,7 +410,7 @@ router.get('/codes', async (req, res) => {
         }
       } else {
         const r1Res = await db.execute(
-          `SELECT c.id, c.code, c.is_used, a.attendee_number, a.attendee_name, a.search_alias, a.organization
+          `SELECT c.id, c.code, c.label, c.is_used, a.attendee_number, a.attendee_name, a.search_alias, a.organization
            FROM official_codes c
            LEFT JOIN official_code_attendees a ON a.code_id = c.id
            ORDER BY c.is_used ASC, c.id ASC`
@@ -420,7 +420,7 @@ router.get('/codes', async (req, res) => {
             id: Number(r.id),
             code: String(r.code),
             round: 1,
-            label: '',
+            label: String(r.label || ''),
             attendee_number: r.attendee_number === null ? null : Number(r.attendee_number),
             attendee_name: r.attendee_name ?? null,
             attendee_search_alias: r.search_alias ?? null,
@@ -513,10 +513,13 @@ router.post('/codes/generate', async (req, res) => {
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '')
       .slice(0, 8);
-    const label = String(req.body?.label || '').trim().slice(0, 60);
+    const label = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
 
     if (![1, 2].includes(round)) {
       return res.status(400).json({ error: 'INVALID_ROUND' });
+    }
+    if (!label || label.length > 60) {
+      return res.status(400).json({ error: 'INVALID_BATCH_NAME' });
     }
 
     const existingQueries = useTestCodes
@@ -544,8 +547,8 @@ router.post('/codes/generate', async (req, res) => {
       newCodes.push(candidateCode);
       if (round === 1 && !useTestCodes) {
         stmts.push({
-          sql: 'INSERT INTO official_codes (code, is_used) VALUES (?, 0)',
-          args: [candidateCode],
+          sql: 'INSERT INTO official_codes (code, label, is_used) VALUES (?, ?, 0)',
+          args: [candidateCode, label],
         });
       } else {
         stmts.push({
@@ -560,6 +563,43 @@ router.post('/codes/generate', async (req, res) => {
     res.status(201).json({ count: newCodes.length, codes: newCodes });
   } catch (err) {
     console.error('[ADMIN] POST /codes/generate error:', err);
+    res.status(500).json({ error: 'SERVER_ERROR' });
+  }
+});
+
+router.post('/codes/delete-batch', async (req, res) => {
+  const { round, ids } = req.body ?? {};
+  if (![1, 2].includes(round) || !Array.isArray(ids) || !ids.length ||
+      ids.some((id) => !Number.isSafeInteger(id) || id <= 0) || new Set(ids).size !== ids.length) {
+    return res.status(400).json({ error: 'INVALID_BATCH_SELECTION' });
+  }
+
+  const official = round === 1 && !isLocalhostRequest(req);
+  const selectedIds = JSON.stringify(ids);
+  let tx;
+  try {
+    tx = await db.transaction('write');
+    const deleted = await tx.execute({
+      sql: `DELETE FROM ${official ? 'official_codes' : 'voting_codes'}
+            WHERE id IN (SELECT value FROM json_each(?)) AND is_used = 0${official ? '' : ' AND round = ?'}`,
+      args: official ? [selectedIds] : [selectedIds, round],
+    });
+    if (deleted.rowsAffected !== ids.length) {
+      await tx.rollback();
+      return res.status(409).json({ error: 'CANNOT_DELETE_USED_OR_MISSING' });
+    }
+    if (official) {
+      await tx.execute({
+        sql: 'DELETE FROM official_code_attendees WHERE code_id IN (SELECT value FROM json_each(?))',
+        args: [selectedIds],
+      });
+    }
+    await tx.commit();
+    broadcastUpdate('results');
+    res.json({ count: deleted.rowsAffected });
+  } catch (err) {
+    if (tx && !tx.closed) await tx.rollback();
+    console.error('[ADMIN] POST /codes/delete-batch error:', err);
     res.status(500).json({ error: 'SERVER_ERROR' });
   }
 });

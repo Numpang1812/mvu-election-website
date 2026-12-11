@@ -139,6 +139,9 @@ export default function AdminPage() {
   const [codeRoundTab, setCodeRoundTab] = useState(1);
   const [codeFilter, setCodeFilter] = useState('all'); // all | unused | used
   const [codeSearch, setCodeSearch] = useState('');
+  const [codeBatch, setCodeBatch] = useState('');
+  const [selectedCodeKeys, setSelectedCodeKeys] = useState(() => new Set());
+  const [deletingCodes, setDeletingCodes] = useState(false);
   const [togglingCodeKey, setTogglingCodeKey] = useState(null);
   const [genCount, setGenCount] = useState(20);
   const [genPrefix, setGenPrefix] = useState('');
@@ -296,6 +299,8 @@ export default function AdminPage() {
       r2SelectionTouchedRef.current = false;
       await fetchAll();
       setCodeRoundTab(2);
+      setCodeBatch('');
+      setSelectedCodeKeys(new Set());
       setGenPrefix('MVU2');
       showToast(`${a.toastPromotedPrefix} ${num(res.promoted_count)} ${a.toastPromotedSuffix}`);
     } catch (err) {
@@ -416,6 +421,7 @@ export default function AdminPage() {
       });
       setParticipant({ name: '', search_alias: '', organization: 'Unlisted' });
       setCodeFilter('all');
+      setCodeBatch('');
       setCodeSearch(code);
       await fetchAll();
       showToast(a.participantAdded);
@@ -428,6 +434,11 @@ export default function AdminPage() {
 
   const handleGenerateCodes = async (e) => {
     e.preventDefault();
+    const label = genLabel.trim();
+    if (!label) {
+      showToast(a.codeBatchNameRequired, 'error');
+      return;
+    }
     setGenerating(true);
     try {
       const res = await adminRequest('/codes/generate', passcode, {
@@ -436,10 +447,14 @@ export default function AdminPage() {
           round: codeRoundTab,
           count: Number(genCount),
           prefix: genPrefix,
-          label: genLabel,
+          label,
         }),
       });
       await fetchAll();
+      setCodeBatch(label);
+      setCodeFilter('all');
+      setCodeSearch('');
+      setSelectedCodeKeys(new Set());
       showToast(
         `${a.toastGenSuccessPrefix} ${num(res.count)} ${a.codesUnit} ${a.toastGenSuccessMid}${num(codeRoundTab)}`
       );
@@ -481,15 +496,54 @@ export default function AdminPage() {
     [codes, codeRoundTab]
   );
 
+  const batchNames = [...new Set(codesInCurrentRound.map((code) => code.label).filter(Boolean))].sort();
+  const activeCodeBatch = batchNames.includes(codeBatch) ? codeBatch : '';
+
   const filteredCodes = useMemo(() => {
     const q = normalizeCodeSearch(codeSearch);
     return codesInCurrentRound.filter((c) => {
+      if (activeCodeBatch && c.label !== activeCodeBatch) return false;
       if (codeFilter === 'unused' && c.is_used) return false;
       if (codeFilter === 'used' && !c.is_used) return false;
       return !q || [c.code, c.label, c.attendee_name, c.attendee_search_alias, c.organization]
         .some((value) => value && normalizeCodeSearch(value).includes(q));
     });
-  }, [codesInCurrentRound, codeFilter, codeSearch]);
+  }, [codesInCurrentRound, activeCodeBatch, codeFilter, codeSearch]);
+
+  const selectableCodes = filteredCodes.filter((code) => !code.is_used);
+  const selectedCodes = selectableCodes.filter((code) => selectedCodeKeys.has(`${code.round}-${code.id}`));
+  const allVisibleSelected = selectableCodes.length > 0 && selectedCodes.length === selectableCodes.length;
+
+  const setCodeSelection = (rows, checked) => {
+    setSelectedCodeKeys((current) => {
+      const next = new Set(current);
+      for (const row of rows) {
+        const key = `${row.round}-${row.id}`;
+        if (checked) next.add(key);
+        else next.delete(key);
+      }
+      return next;
+    });
+  };
+
+  const handleDeleteSelectedCodes = async () => {
+    if (!selectedCodes.length || !window.confirm(a.confirmDeleteCodeBatch.replace('{count}', num(selectedCodes.length)))) return;
+    setDeletingCodes(true);
+    try {
+      const { count } = await adminRequest('/codes/delete-batch', passcode, {
+        method: 'POST',
+        body: JSON.stringify({ round: codeRoundTab, ids: selectedCodes.map((code) => code.id) }),
+      });
+      setCodeSelection(selectedCodes, false);
+      await fetchAll();
+      showToast(a.codeBatchDeleted.replace('{count}', num(count)));
+    } catch {
+      await fetchAll();
+      showToast(a.codeBatchDeleteFailed, 'error');
+    } finally {
+      setDeletingCodes(false);
+    }
+  };
 
   const unusedCodesCurrentRound = useMemo(
     () => codesInCurrentRound.filter((c) => !c.is_used),
@@ -1438,6 +1492,8 @@ export default function AdminPage() {
                         type="button"
                         onClick={() => {
                           setCodeRoundTab(r);
+                          setCodeBatch('');
+                          setSelectedCodeKeys(new Set());
                           setGenPrefix(r === 1 ? '' : 'MVU2');
                         }}
                         className={`px-4 py-1.5 rounded-lg text-xs sm:text-sm font-bold cursor-pointer ${
@@ -1561,6 +1617,9 @@ export default function AdminPage() {
                     </label>
                     <input
                       type="text"
+                      required
+                      maxLength={60}
+                      aria-label={a.noteLabel}
                       placeholder={a.notePlaceholder}
                       value={genLabel}
                       onChange={(e) => setGenLabel(e.target.value)}
@@ -1643,6 +1702,29 @@ export default function AdminPage() {
                         {f.label}
                       </button>
                     ))}
+                    {batchNames.length > 0 && (
+                      <select
+                        aria-label={a.codeBatchFilterLabel}
+                        value={activeCodeBatch}
+                        onChange={(event) => {
+                          setCodeBatch(event.target.value);
+                          setSelectedCodeKeys(new Set());
+                        }}
+                        className="max-w-56 rounded-lg border border-slate-300 px-2 py-1 text-xs"
+                      >
+                        <option value="">{a.codeBatchFilterLabel}</option>
+                        {batchNames.map((name) => <option key={name}>{name}</option>)}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      disabled={deletingCodes || selectedCodes.length === 0}
+                      onClick={handleDeleteSelectedCodes}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {a.deleteSelectedCodes} ({num(selectedCodes.length)})
+                    </button>
                   </div>
 
                   <div className="flex items-center gap-3 flex-1 sm:flex-initial justify-end">
@@ -1667,6 +1749,12 @@ export default function AdminPage() {
                   <table className="w-full min-w-[740px] text-left text-sm">
                     <thead className="sticky top-0 z-10 bg-slate-100 text-xs font-semibold text-slate-700">
                       <tr>
+                        <th scope="col" className="w-10 py-3 pl-4">
+                          <input type="checkbox" aria-label={a.selectVisibleUnusedCodes}
+                            checked={allVisibleSelected} disabled={deletingCodes || selectableCodes.length === 0}
+                            ref={(input) => { if (input) input.indeterminate = !allVisibleSelected && selectedCodes.length > 0; }}
+                            onChange={(event) => setCodeSelection(selectableCodes, event.target.checked)} />
+                        </th>
                         <th scope="col" className="w-16 whitespace-nowrap px-4 py-3">{a.codeNumberColumn}</th>
                         <th scope="col" className="min-w-[220px] px-4 py-3">{a.codeAttendeeColumn}</th>
                         <th scope="col" className="px-4 py-3">{a.codeOrganizationColumn}</th>
@@ -1681,6 +1769,11 @@ export default function AdminPage() {
                         const isBusy = togglingCodeKey === rowKey;
                         return (
                           <tr key={rowKey} className="even:bg-slate-50/70 hover:bg-blue-50/60">
+                            <td className="py-3 pl-4">
+                              <input type="checkbox" aria-label={`${a.selectCode} ${c.code}`}
+                                checked={!c.is_used && selectedCodeKeys.has(rowKey)} disabled={deletingCodes || c.is_used}
+                                onChange={(event) => setCodeSelection([c], event.target.checked)} />
+                            </td>
                             <td className="px-4 py-3 tabular-nums text-slate-700">
                               {c.attendee_number == null ? '—' : num(c.attendee_number)}
                             </td>
@@ -1768,7 +1861,7 @@ export default function AdminPage() {
                       })}
                       {filteredCodes.length === 0 && (
                         <tr>
-                          <td colSpan={6} className="py-8 text-center text-sm text-slate-600">{a.noCodesView}</td>
+                          <td colSpan={7} className="py-8 text-center text-sm text-slate-600">{a.noCodesView}</td>
                         </tr>
                       )}
                     </tbody>

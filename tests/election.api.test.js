@@ -319,7 +319,7 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     const extra = await api('/api/admin/codes/generate', {
       method: 'POST',
       admin: true,
-      body: { round: 2, count: 1, prefix: 'MVU2' },
+      body: { round: 2, count: 1, prefix: 'MVU2', label: 'Round 2 guest' },
     });
     const r2Code3 = extra.data.codes[0];
 
@@ -539,6 +539,34 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     assert.equal(assigned.attendee_search_alias, participant.search_alias);
     assert.equal(assigned.organization, participant.organization);
     assert.equal(assigned.is_used, false);
+  });
+
+  it('requires a batch name and deletes only an entirely unused selection', async () => {
+    const admin = { method: 'POST', prod: true, admin: true };
+    const generate = '/api/admin/codes/generate';
+    const remove = '/api/admin/codes/delete-batch';
+    const unnamed = await api(generate, { ...admin, body: { round: 1, count: 2, label: '  ' } });
+    assert.equal(unnamed.status, 400);
+    assert.equal(unnamed.data.error, 'INVALID_BATCH_NAME');
+    const named = await api(generate, { ...admin, body: { round: 1, count: 3, label: ' Guest Ticket ' } });
+    assert.equal(named.status, 201);
+    assert.equal(named.data.count, 3);
+    const list = () => api('/api/admin/codes?round=1', { prod: true, admin: true });
+    const batch = (await list()).data.codes.filter((row) => named.data.codes.includes(row.code));
+    assert.equal(batch.length, 3);
+    assert.ok(batch.every((row) => row.label === 'Guest Ticket'));
+    await db.execute({ sql: 'UPDATE official_codes SET is_used = 1 WHERE id = ?', args: [batch[2].id] });
+
+    const mixed = await api(remove, { ...admin, body: { round: 1, ids: batch.map((row) => row.id) } });
+    assert.equal(mixed.status, 409);
+    assert.equal((await list()).data.codes.filter((row) => named.data.codes.includes(row.code)).length, 3);
+
+    const unused = await api(remove, { ...admin, body: { round: 1, ids: batch.slice(0, 2).map((row) => row.id) } });
+    assert.equal(unused.status, 200);
+    assert.equal(unused.data.count, 2);
+    const remaining = (await list()).data.codes.filter((row) => named.data.codes.includes(row.code));
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0].id, batch[2].id);
   });
 
   it('serves API cleanly via Vercel api/index.js serverless handler', async () => {
