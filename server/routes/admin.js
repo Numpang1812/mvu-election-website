@@ -7,7 +7,7 @@ import { broadcastUpdate } from '../sse.js';
 const router = Router();
 const SAFE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const OFFICIAL_CODE_LENGTH = 9;
-const ATTENDEE_ORGANIZATIONS = ['Unlisted', 'UME', 'MVU'];
+const ATTENDEE_ORGANIZATIONS = ['Unlisted', 'MVU'];
 
 function verifyPasscode(provided) {
   const expected = process.env.ADMIN_PASSCODE || 'mvu2026';

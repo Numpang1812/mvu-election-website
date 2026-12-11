@@ -558,7 +558,7 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
 
   it('adds a participant and assigns one new official code', async () => {
     const route = '/api/admin/participants';
-    const participant = { name: 'អ្នកចូលរួម', search_alias: 'Test Attendee', organization: 'UME' };
+    const participant = { name: 'អ្នកចូលរួម', search_alias: 'Test Attendee', organization: 'MVU' };
     const request = { method: 'POST', body: participant };
     const unauthorized = await api(route, { ...request, prod: true });
     assert.equal(unauthorized.status, 401);

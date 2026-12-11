@@ -133,7 +133,7 @@ export async function initDatabase() {
         attendee_number INTEGER CHECK (attendee_number > 0),
         attendee_name TEXT NOT NULL,
         search_alias TEXT NOT NULL DEFAULT '',
-        organization TEXT NOT NULL CHECK (organization IN ('Unlisted', 'UME', 'MVU'))
+        organization TEXT NOT NULL CHECK (organization IN ('Unlisted', 'MVU'))
       )`,
       `CREATE TABLE IF NOT EXISTS voting_codes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

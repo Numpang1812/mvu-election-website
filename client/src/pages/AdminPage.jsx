@@ -1598,7 +1598,7 @@ export default function AdminPage() {
                         <select value={participant.organization}
                           onChange={(event) => setParticipant({ ...participant, organization: event.target.value })}
                           className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
-                          {['Unlisted', 'UME', 'MVU'].map((organization) => (
+                          {['Unlisted', 'MVU'].map((organization) => (
                             <option key={organization} value={organization}>{organization}</option>
                           ))}
                         </select>
