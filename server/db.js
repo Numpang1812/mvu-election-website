@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { SEED_CANDIDATES, SEED_R1_CODES } from './seed.js';
@@ -14,10 +15,15 @@ if (tursoUrl) {
   dbUrl = tursoUrl;
   dbMode = tursoUrl.startsWith('file:') ? 'local-sqlite' : 'turso';
 } else {
-  const dataDir = path.resolve(process.cwd(), 'data');
+  const dataDir = process.env.VERCEL
+    ? path.join(os.tmpdir(), 'mvu-election-data')
+    : path.resolve(process.cwd(), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   dbUrl = `file:${path.join(dataDir, 'election.db')}`;
   dbMode = 'local-sqlite';
+  if (process.env.VERCEL) {
+    console.warn('[DB] WARNING: TURSO_DATABASE_URL is not set on Vercel; falling back to ephemeral /tmp SQLite.');
+  }
 }
 
 export const db = createClient({
@@ -326,6 +332,7 @@ export async function getResultsData(requestedRound, { useTestCodes = false } = 
       round2_vice_president: r2TieVicePresident,
     },
     candidates,
+    serverless: Boolean(process.env.VERCEL),
     updated_at: new Date().toISOString(),
   };
 }

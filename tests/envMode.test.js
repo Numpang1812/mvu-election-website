@@ -32,6 +32,7 @@ describe('isLocalhostRequest', () => {
     delete process.env.USE_TEST_CODES;
     for (const host of [
       'vote.mvuac.org',
+      'mvu-election-website.vercel.app',
       'mvu-election.onrender.com',
       '192.168.1.50:3001',
       'localhost.evil.com',

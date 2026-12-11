@@ -492,4 +492,23 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     assert.equal(closeR2.data.settings.active_round, 2);
     assert.equal(closeR2.data.settings.status, 'closed');
   });
+
+  it('serves API cleanly via Vercel api/index.js serverless handler', async () => {
+    const http = await import('node:http');
+    const { default: handler } = await import('../api/index.js');
+    const vercelSrv = http.createServer((req, res) => handler(req, res));
+    await new Promise((resolve) => vercelSrv.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = vercelSrv.address();
+      const r = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        headers: { 'x-forwarded-host': 'mvu-election-website.vercel.app' },
+      });
+      const body = await r.json();
+      assert.equal(r.status, 200);
+      assert.equal(body.ok, true);
+      assert.equal(body.code_mode, 'official');
+    } finally {
+      await new Promise((resolve) => vercelSrv.close(resolve));
+    }
+  });
 });

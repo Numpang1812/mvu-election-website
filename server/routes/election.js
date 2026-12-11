@@ -329,8 +329,11 @@ router.get('/results', async (req, res) => {
   }
 });
 
-// Real-time Server-Sent Events stream for venue projector & live clients
+// Real-time Server-Sent Events stream for persistent Node hosts (Vercel uses fast polling)
 router.get('/results/stream', async (req, res) => {
+  if (process.env.VERCEL) {
+    return res.status(204).end();
+  }
   const useTestCodes = isLocalhostRequest(req);
   const qRound = req.query.round ? Number(req.query.round) : null;
   const requestedRound = qRound === 1 || qRound === 2 ? qRound : null;

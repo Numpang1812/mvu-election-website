@@ -8,7 +8,7 @@ import { isLocalhostRequest } from './envMode.js';
 import electionRoutes from './routes/election.js';
 import adminRoutes from './routes/admin.js';
 
-export function createApp() {
+export function createApp({ serveStatic = true } = {}) {
   const app = express();
 
   app.use(
@@ -27,6 +27,7 @@ export function createApp() {
       ok: true,
       db_mode: DB_MODE,
       code_mode: useTestCodes ? 'test' : 'official',
+      serverless: Boolean(process.env.VERCEL),
       time: new Date().toISOString(),
     });
   });
@@ -35,14 +36,16 @@ export function createApp() {
   app.use('/api', electionRoutes);
   app.use('/api/admin', adminRoutes);
 
-  // Serve built React app in production (or when client/dist exists)
-  const distDir = path.resolve(process.cwd(), 'client', 'dist');
-  if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get('/{*splat}', (req, res, next) => {
-      if (req.path.startsWith('/api')) return next();
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+  // Serve built React app in persistent Node mode (Vercel serves client/dist via CDN)
+  if (serveStatic) {
+    const distDir = path.resolve(process.cwd(), 'client', 'dist');
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get('/{*splat}', (req, res, next) => {
+        if (req.path.startsWith('/api')) return next();
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
   }
 
   return app;

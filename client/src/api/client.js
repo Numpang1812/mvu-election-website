@@ -61,7 +61,7 @@ export function adminRequest(path, passcode, options = {}) {
   });
 }
 
-// Real-time SSE hook with graceful polling fallback
+// Real-time live results hook: uses SSE on persistent Node hosts, 3s polling on Vercel serverless
 export function useLiveResults({ round = null, paused = false } = {}) {
   const [data, setData] = useState(null);
   const [connected, setConnected] = useState(false);
@@ -71,51 +71,73 @@ export function useLiveResults({ round = null, paused = false } = {}) {
 
   useEffect(() => {
     let active = true;
+    let es = null;
+    let poll = null;
     const query = round ? `?round=${round}` : '';
+
+    const startPolling = (intervalMs) => {
+      poll = setInterval(() => {
+        if (!active || pausedRef.current) return;
+        if (es && es.readyState === EventSource.OPEN) return;
+        fetchResults(round)
+          .then((res) => {
+            if (active) {
+              setData(res);
+              setConnected(true);
+              setError(null);
+            }
+          })
+          .catch((err) => {
+            if (active) {
+              setConnected(false);
+              setError(err.message);
+            }
+          });
+      }, intervalMs);
+    };
 
     fetchResults(round)
       .then((res) => {
-        if (active) {
-          setData(res);
-          setError(null);
+        if (!active) return;
+        setData(res);
+        setConnected(true);
+        setError(null);
+
+        if (res.serverless) {
+          startPolling(3000);
+          return;
         }
+
+        es = new EventSource(`/api/results/stream${query}`);
+        es.onopen = () => {
+          if (active) setConnected(true);
+        };
+        es.addEventListener('results', (event) => {
+          if (!active || pausedRef.current) return;
+          try {
+            const parsed = JSON.parse(event.data);
+            setData(parsed);
+            setError(null);
+          } catch {
+            // ignore parse errors
+          }
+        });
+        es.onerror = () => {
+          if (active) setConnected(false);
+        };
+        startPolling(6000);
       })
       .catch((err) => {
-        if (active) setError(err.message);
+        if (!active) return;
+        setError(err.message);
+        setConnected(false);
+        startPolling(4000);
       });
-
-    const es = new EventSource(`/api/results/stream${query}`);
-    es.onopen = () => {
-      if (active) setConnected(true);
-    };
-    es.addEventListener('results', (event) => {
-      if (!active || pausedRef.current) return;
-      try {
-        const parsed = JSON.parse(event.data);
-        setData(parsed);
-        setError(null);
-      } catch {
-        // ignore parse errors
-      }
-    });
-    es.onerror = () => {
-      if (active) setConnected(false);
-    };
-
-    // Backup poll every 6s if SSE disconnected
-    const poll = setInterval(() => {
-      if (!active || pausedRef.current || es.readyState === EventSource.OPEN) return;
-      fetchResults(round)
-        .then((res) => {
-          if (active) setData(res);
-        })
-        .catch(() => {});
-    }, 6000);
 
     return () => {
       active = false;
-      es.close();
-      clearInterval(poll);
+      es?.close();
+      if (poll) clearInterval(poll);
     };
   }, [round]);
 
