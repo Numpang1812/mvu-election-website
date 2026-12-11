@@ -1666,7 +1666,6 @@ export default function AdminPage() {
                                         )
                                       }
                                       className="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-blue-100 text-slate-700 hover:text-blue-900 cursor-pointer"
-                                      title={a.copyLinkTitle}
                                     >
                                       {copiedId === `link-${rowKey}` ? a.copiedBtn : a.copyLinkBtn}
                                     </button>

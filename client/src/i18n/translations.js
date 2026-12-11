@@ -225,9 +225,8 @@ export const translations = {
       codesUnit: 'កូដ',
       statusReady: 'អាចប្រើបាន',
       statusUsed: 'ប្រើរួច',
-      copyLinkBtn: 'តំណភ្ជាប់',
+      copyLinkBtn: 'ចម្លង',
       copiedBtn: 'បានចម្លង!',
-      copyLinkTitle: 'ចម្លងតំណភ្ជាប់បោះឆ្នោតផ្ទាល់',
       deleteCodeTitle: 'លុបលេខកូដដែលមិនទាន់ប្រើ',
       noCodesView: 'មិនមានលេខកូដក្នុងផ្នែកនេះទេ។',
 
@@ -541,9 +540,8 @@ export const translations = {
       codesUnit: 'codes',
       statusReady: 'Ready',
       statusUsed: 'Used',
-      copyLinkBtn: 'Link',
+      copyLinkBtn: 'Copy',
       copiedBtn: 'Copied!',
-      copyLinkTitle: 'Copy direct voting link',
       deleteCodeTitle: 'Delete unused code',
       noCodesView: 'No voting codes in this view.',
 
