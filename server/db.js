@@ -44,13 +44,59 @@ async function ensureColumn(table, name, definition) {
   }
 }
 
+async function ensureSettingsStatusCheck() {
+  const res = await db.execute(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'election_settings'"
+  );
+  const ddl = String(res.rows[0]?.sql || '');
+  if (!ddl || ddl.includes('not_started')) return;
+
+  try {
+    await db.batch(
+      [
+        `CREATE TABLE IF NOT EXISTS election_settings_v2 (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          active_round INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'not_started' CHECK (status IN ('not_started', 'waiting', 'open', 'closed')),
+          seats_count INTEGER NOT NULL DEFAULT 11,
+          title_km TEXT NOT NULL,
+          title_en TEXT NOT NULL,
+          event_date_km TEXT NOT NULL,
+          event_date_en TEXT NOT NULL,
+          venue_km TEXT NOT NULL,
+          venue_en TEXT NOT NULL,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`,
+        `INSERT OR REPLACE INTO election_settings_v2 (
+          id, active_round, status, seats_count,
+          title_km, title_en, event_date_km, event_date_en, venue_km, venue_en, updated_at
+        )
+        SELECT id, active_round, status, seats_count,
+               title_km, title_en, event_date_km, event_date_en, venue_km, venue_en, updated_at
+        FROM election_settings`,
+        `DROP TABLE election_settings`,
+        `ALTER TABLE election_settings_v2 RENAME TO election_settings`,
+      ],
+      'write'
+    );
+  } catch (error) {
+    // Allow concurrent serverless cold-start migrations to settle safely
+    const verify = await db.execute(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'election_settings'"
+    );
+    if (!String(verify.rows[0]?.sql || '').includes('not_started')) {
+      throw error;
+    }
+  }
+}
+
 export async function initDatabase() {
   await db.batch(
     [
       `CREATE TABLE IF NOT EXISTS election_settings (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         active_round INTEGER NOT NULL DEFAULT 1,
-        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('waiting', 'open', 'closed')),
+        status TEXT NOT NULL DEFAULT 'not_started' CHECK (status IN ('not_started', 'waiting', 'open', 'closed')),
         seats_count INTEGER NOT NULL DEFAULT 11,
         title_km TEXT NOT NULL,
         title_en TEXT NOT NULL,
@@ -122,15 +168,16 @@ export async function initDatabase() {
     'write'
   );
 
+  await ensureSettingsStatusCheck();
   await ensureColumn('official_code_attendees', 'attendee_number', 'INTEGER CHECK (attendee_number > 0)');
   await ensureColumn('official_codes', 'label', "TEXT NOT NULL DEFAULT ''");
 
-  // Ensure singleton settings row exists
+  // Ensure singleton settings row exists (initial state: not_started)
   await db.execute({
     sql: `INSERT OR IGNORE INTO election_settings (
       id, active_round, status, seats_count,
       title_km, title_en, event_date_km, event_date_en, venue_km, venue_en
-    ) VALUES (1, 1, 'open', 11, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (1, 1, 'not_started', 11, ?, ?, ?, ?, ?, ?)`,
     args: [
       'ការបោះឆ្នោតជ្រើសរើសគណៈកម្មាធិការប្រតិបត្តិ MVUAC ២០២៦',
       'MVUAC Executive Committee Election 2026',

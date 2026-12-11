@@ -26,6 +26,7 @@ import {
   Play,
   Lock,
   Clock,
+  CalendarClock,
   Ban,
   RotateCcw,
   Search,
@@ -867,23 +868,54 @@ export default function AdminPage() {
                   </div>
                   <span
                     className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
-                      s.status === 'open'
+                      s.status === 'not_started'
+                        ? 'bg-sky-50 text-sky-900 border-sky-300'
+                        : s.status === 'open'
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                         : s.status === 'waiting'
                         ? 'bg-amber-50 text-amber-800 border-amber-300'
                         : 'bg-rose-50 text-rose-800 border-rose-300'
                     }`}
                   >
-                    {s.active_round === 1 ? t.round1Tab : t.round2Tab} •{' '}
-                    {s.status === 'open'
-                      ? a.statusOpenTitle
-                      : s.status === 'waiting'
-                      ? a.statusWaitingTitle
-                      : a.statusClosedTitle}
+                    {s.status === 'not_started' ? (
+                      a.statusNotStartedTitle
+                    ) : (
+                      <>
+                        {s.active_round === 1 ? t.round1Tab : t.round2Tab} •{' '}
+                        {s.status === 'open'
+                          ? a.statusOpenTitle
+                          : s.status === 'waiting'
+                          ? a.statusWaitingTitle
+                          : a.statusClosedTitle}
+                      </>
+                    )}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                  {/* Initial State: Not Started */}
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={() => updateSettingsQuick({ active_round: 1, status: 'not_started' })}
+                    className={`p-3.5 rounded-xl border-2 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                      s.status === 'not_started'
+                        ? 'border-sky-600 bg-sky-50 text-sky-950 shadow-xs'
+                        : 'border-slate-200 hover:border-sky-400 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <CalendarClock className="w-4 h-4 text-sky-600 shrink-0" />
+                      {s.status === 'not_started' && (
+                        <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[10px] font-bold">
+                          {a.activeNowBadge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-2 font-bold text-sm">{a.notStartedBtn}</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">{a.statusNotStartedDesc}</p>
+                  </button>
+
                   {/* Open Round 1 */}
                   <button
                     type="button"

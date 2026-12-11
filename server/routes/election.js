@@ -68,6 +68,9 @@ router.post('/verify-code', async (req, res) => {
     }
 
     const settings = await getSettings();
+    if (settings.status === 'not_started') {
+      return res.json({ valid: false, reason: 'ELECTION_NOT_STARTED', round: null });
+    }
     if (settings.status === 'waiting') {
       return res.json({ valid: false, reason: 'ELECTION_WAITING', round: settings.active_round });
     }
@@ -173,6 +176,9 @@ router.post('/vote', async (req, res) => {
     }
 
     const settings = await getSettings();
+    if (settings.status === 'not_started') {
+      return res.status(403).json({ error: 'ELECTION_NOT_STARTED' });
+    }
     if (settings.status === 'waiting') {
       return res.status(403).json({ error: 'ELECTION_WAITING' });
     }

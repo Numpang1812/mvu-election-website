@@ -138,7 +138,7 @@ router.patch('/settings', async (req, res) => {
     if (![1, 2].includes(activeRound)) {
       return res.status(400).json({ error: 'INVALID_ROUND' });
     }
-    if (!['waiting', 'open', 'closed'].includes(status)) {
+    if (!['not_started', 'waiting', 'open', 'closed'].includes(status)) {
       return res.status(400).json({ error: 'INVALID_STATUS' });
     }
     if (!Number.isInteger(seatsCount) || seatsCount < 1 || seatsCount > 50) {

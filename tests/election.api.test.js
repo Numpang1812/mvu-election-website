@@ -97,7 +97,32 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     const prodEl = await api('/api/election', { prod: true });
     assert.equal(localEl.data.is_test_mode, true);
     assert.equal(prodEl.data.is_test_mode, false);
+    assert.equal(localEl.data.settings.status, 'not_started');
     assert.equal(localEl.data.candidates.length, 9);
+
+    // Initial not_started state rejects verify & vote until committee opens Round 1
+    const nsVerify = await api('/api/verify-code', {
+      method: 'POST',
+      body: { code: 'MVU1-DEMO1' },
+    });
+    const nsVote = await api('/api/vote', {
+      method: 'POST',
+      body: { code: 'MVU1-DEMO1', candidateId: localEl.data.candidates[0].id },
+    });
+    assert.equal(nsVerify.data.valid, false);
+    assert.equal(nsVerify.data.reason, 'ELECTION_NOT_STARTED');
+    assert.equal(nsVerify.data.round, null);
+    assert.equal(nsVote.status, 403);
+    assert.equal(nsVote.data.error, 'ELECTION_NOT_STARTED');
+
+    // Open Round 1 for subsequent voting tests
+    const openR1 = await api('/api/admin/settings', {
+      method: 'PATCH',
+      admin: true,
+      body: { active_round: 1, status: 'open' },
+    });
+    assert.equal(openR1.status, 200);
+    assert.equal(openR1.data.settings.status, 'open');
   });
 
   it('isolates localhost voting to test codes and never touches official_codes', async () => {
@@ -240,9 +265,23 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     });
   });
 
-  it('enforces waiting and closed election status gates', async () => {
+  it('enforces not_started, waiting, and closed election status gates', async () => {
     const el = await api('/api/election');
     const candId = el.data.candidates[0].id;
+
+    // Not Started (initial pre-election state)
+    const nsSet = await api('/api/admin/settings', {
+      method: 'PATCH',
+      admin: true,
+      body: { active_round: 1, status: 'not_started' },
+    });
+    assert.equal(nsSet.status, 200);
+    assert.equal(nsSet.data.settings.status, 'not_started');
+    const nsVerify = await api('/api/verify-code', { method: 'POST', body: { code: 'MVU1-DEMO1' } });
+    const nsVote = await api('/api/vote', { method: 'POST', body: { code: 'MVU1-DEMO1', candidateId: candId } });
+    assert.equal(nsVerify.data.reason, 'ELECTION_NOT_STARTED');
+    assert.equal(nsVote.status, 403);
+    assert.equal(nsVote.data.error, 'ELECTION_NOT_STARTED');
 
     // Waiting
     await api('/api/admin/settings', { method: 'PATCH', admin: true, body: { status: 'waiting' } });

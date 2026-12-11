@@ -242,7 +242,9 @@ export default function ResultsPage() {
                   </span>
                 </div>
                 <p className="mt-2 text-lg sm:text-xl font-bold text-white">
-                  {settings?.status === 'open'
+                  {settings?.status === 'not_started'
+                    ? t.statusNotStarted
+                    : settings?.status === 'open'
                     ? t.statusOpen
                     : settings?.status === 'waiting'
                     ? t.statusWaiting

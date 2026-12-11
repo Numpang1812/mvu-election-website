@@ -19,9 +19,11 @@ export const translations = {
     round2Heading: 'ការបោះឆ្នោតជុំទី២ (សម្រាប់សមាជិកគណៈកម្មាធិការជាប់ឆ្នោត)',
     round2Desc: 'ការបោះឆ្នោតជាសម្ងាត់ក្នុងចំណោមសមាជិកគណៈកម្មាធិការប្រតិបត្តិដែលទើបជាប់ឆ្នោតជុំទី១។ លេខរៀងទី១ ទទួលតំណែងជា ប្រធាន និងលេខរៀងទី២ ជា អនុប្រធាន។',
 
+    statusNotStarted: 'មិនទាន់ចាប់ផ្តើម',
     statusOpen: 'កំពុងបើកការបោះឆ្នោត',
     statusWaiting: 'រង់ចាំបើកការបោះឆ្នោត',
     statusClosed: 'ការបោះឆ្នោតត្រូវបានបិទ',
+    preElectionBadge: 'មុនការបោះឆ្នោត • ជុំទី១ និងជុំទី២ មិនទាន់ចាប់ផ្តើម',
 
     step1Label: 'ជំហានទី ១',
     step2Label: 'ជំហានទី ២',
@@ -64,6 +66,9 @@ export const translations = {
     voteAnotherBtn: 'បោះឆ្នោតដោយប្រើកូដថ្មី (សម្រាប់កុំព្យូទ័ររួម)',
     viewLiveResultsBtn: 'មើលលទ្ធផលផ្សាយផ្ទាល់',
 
+    notStartedTitle: 'ការបោះឆ្នោតមិនទាន់ចាប់ផ្តើមនៅឡើយទេ',
+    notStartedDesc: 'ការបោះឆ្នោតជុំទី១ និងជុំទី២ មិនទាន់បានចាប់ផ្តើមនៅឡើយទេ។ សូមរង់ចាំការប្រកាសពីគណៈកម្មការរៀបចំការបោះឆ្នោត — ទំព័រនេះនឹងបើកសន្លឹកឆ្នោតដោយស្វ័យប្រវត្តិភ្លាមៗនៅពេលចាប់ផ្តើម។',
+    viewRulesWhileWaitingBtn: 'អានគោលការណ៍ និងនីតិវិធីបោះឆ្នោត',
     waitingTitle: 'ការបោះឆ្នោតនឹងចាប់ផ្តើមឆាប់ៗនេះ',
     waitingDesc: 'គណៈកម្មការរៀបចំការបោះឆ្នោតកំពុងត្រៀមបើកប្រព័ន្ធ។ ទំព័រនេះនឹងធ្វើបច្ចុប្បន្នភាពដោយស្វ័យប្រវត្តិភ្លាមៗនៅពេលបើកការបោះឆ្នោត។',
     closedTitle: 'ការបោះឆ្នោតជុំនេះត្រូវបានបិទបញ្ចប់',
@@ -74,6 +79,7 @@ export const translations = {
     errCodeInvalid: 'លេខកូដមិនត្រឹមត្រូវទេ។ សូមពិនិត្យអក្សរ និងលេខឡើងវិញ ឬទាក់ទងគណៈកម្មការ។',
     errCodeUsed: 'លេខកូដនេះត្រូវបានប្រើប្រាស់សម្រាប់បោះឆ្នោតរួចរាល់ហើយ។',
     errCodeWrongRound: 'លេខកូដនេះមិនមែនសម្រាប់ជុំបោះឆ្នោតបច្ចុប្បន្នទេ។',
+    errElectionNotStarted: 'ការបោះឆ្នោតមិនទាន់ចាប់ផ្តើមនៅឡើយទេ។',
     errElectionWaiting: 'ការបោះឆ្នោតមិនទាន់បើកនៅឡើយទេ។',
     errElectionClosed: 'ការបោះឆ្នោតត្រូវបានបិទហើយ។',
     errGeneric: 'មានបញ្ហាបច្ចេកទេស សូមព្យាយាមម្តងទៀត។',
@@ -287,6 +293,9 @@ export const translations = {
       confirmDeleteCand: 'តើអ្នកពិតជាចង់លុបបេក្ខភាពលេខ',
 
       lifecycleTitle: 'បញ្ជាបើក និងបិទការបោះឆ្នោតតាមជុំ',
+      notStartedBtn: 'មិនទាន់ចាប់ផ្តើម',
+      statusNotStartedTitle: 'មិនទាន់ចាប់ផ្តើម',
+      statusNotStartedDesc: 'ស្ថានភាពដំបូង (ជុំទី១/២ មិនទាន់បើក)',
       openR1Btn: 'បើកការបោះឆ្នោតជុំទី១',
       closeR1Btn: 'បិទការបោះឆ្នោតជុំទី១',
       openR2Btn: 'បើកការបោះឆ្នោតជុំទី២',
@@ -351,9 +360,11 @@ export const translations = {
     round2Heading: 'Round 2 Voting (Elected Executive Committee Only)',
     round2Desc: 'Secret internal ballot exclusively among the newly elected Executive Committee members. Rank #1 becomes President and Rank #2 becomes Vice President.',
 
+    statusNotStarted: 'Not Started',
     statusOpen: 'Voting Open',
     statusWaiting: 'Opening Soon',
     statusClosed: 'Voting Closed',
+    preElectionBadge: 'Pre-Election • Round 1 & Round 2 Not Started',
 
     step1Label: 'Step 1',
     step2Label: 'Step 2',
@@ -396,6 +407,9 @@ export const translations = {
     voteAnotherBtn: 'Vote with Another Code (Shared PC)',
     viewLiveResultsBtn: 'View Live Results',
 
+    notStartedTitle: 'Voting Has Not Started Yet',
+    notStartedDesc: 'Neither Round 1 nor Round 2 voting has started yet. Please wait for the Election Committee announcement — this page will automatically refresh as soon as voting opens.',
+    viewRulesWhileWaitingBtn: 'Read Voting Procedures',
     waitingTitle: 'Voting Will Open Shortly',
     waitingDesc: 'The Election Committee is preparing to open the ballot. This page updates automatically once voting opens.',
     closedTitle: 'Voting Has Concluded',
@@ -406,6 +420,7 @@ export const translations = {
     errCodeInvalid: 'Invalid voting code. Please check spelling or contact the committee desk.',
     errCodeUsed: 'This voting code has already been used.',
     errCodeWrongRound: 'This code is not valid for the currently active round.',
+    errElectionNotStarted: 'Voting has not started yet.',
     errElectionWaiting: 'Voting has not opened yet.',
     errElectionClosed: 'Voting is already closed.',
     errGeneric: 'Something went wrong. Please try again.',
@@ -617,6 +632,9 @@ export const translations = {
       confirmDeleteCand: 'Delete #',
 
       lifecycleTitle: 'Round Open & Close Controls',
+      notStartedBtn: 'Not Started',
+      statusNotStartedTitle: 'Not Started',
+      statusNotStartedDesc: 'Initial state (R1 & R2 not started)',
       openR1Btn: 'Open Round 1',
       closeR1Btn: 'Close Round 1',
       openR2Btn: 'Open Round 2',

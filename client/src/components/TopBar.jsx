@@ -6,9 +6,14 @@ export default function TopBar({ settings, onOpenRules }) {
   const { lang, setLang, t } = useLang();
 
   const activeRound = settings?.active_round ?? 1;
-  const status = settings?.status ?? 'open';
+  const status = settings?.status ?? 'not_started';
 
   const statusConfig = {
+    not_started: {
+      dot: 'bg-sky-300',
+      pill: 'bg-sky-500/20 text-sky-100 border-sky-300/40',
+      label: t.statusNotStarted,
+    },
     open: {
       dot: 'bg-emerald-400',
       pill: 'bg-emerald-500/20 text-emerald-100 border-emerald-400/40',
@@ -25,9 +30,9 @@ export default function TopBar({ settings, onOpenRules }) {
       label: t.statusClosed,
     },
   }[status] || {
-    dot: 'bg-emerald-400',
-    pill: 'bg-emerald-500/20 text-emerald-100 border-emerald-400/40',
-    label: t.statusOpen,
+    dot: 'bg-sky-300',
+    pill: 'bg-sky-500/20 text-sky-100 border-sky-300/40',
+    label: t.statusNotStarted,
   };
 
   return (
@@ -96,9 +101,15 @@ export default function TopBar({ settings, onOpenRules }) {
         {/* Event info + Active Round Status Strip */}
         <div className="mt-4 pt-4 border-t border-white/15 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs sm:text-sm font-semibold bg-amber-400/20 text-amber-200 border border-amber-300/40">
-              {activeRound === 1 ? t.round1Badge : t.round2Badge}
-            </span>
+            {status === 'not_started' ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs sm:text-sm font-semibold bg-white/10 text-blue-100 border border-white/25">
+                {t.preElectionBadge}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs sm:text-sm font-semibold bg-amber-400/20 text-amber-200 border border-amber-300/40">
+                {activeRound === 1 ? t.round1Badge : t.round2Badge}
+              </span>
+            )}
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs sm:text-sm font-medium border ${statusConfig.pill}`}
             >

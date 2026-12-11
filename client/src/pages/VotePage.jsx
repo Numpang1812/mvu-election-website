@@ -7,6 +7,10 @@ import {
   Search,
   Vote,
   Clock,
+  CalendarClock,
+  Calendar,
+  MapPin,
+  BookOpen,
   Lock,
   BarChart3,
   Loader2,
@@ -63,6 +67,8 @@ export default function VotePage() {
               : `This code is for Round ${extra.code_round} only (currently Round ${extra.active_round} is active).`;
           }
           return t.errCodeWrongRound;
+        case 'ELECTION_NOT_STARTED':
+          return t.errElectionNotStarted;
         case 'ELECTION_WAITING':
           return t.errElectionWaiting;
         case 'ELECTION_CLOSED':
@@ -263,6 +269,50 @@ export default function VotePage() {
           </div>
         ) : receipt ? (
           <VoteReceipt receipt={receipt} onResetForNextVoter={handleResetForNextVoter} />
+        ) : settings?.status === 'not_started' ? (
+          <section className="max-w-xl mx-auto px-4 py-12 sm:py-16">
+            <div className="bg-white rounded-3xl border border-slate-200 shadow-lg overflow-hidden">
+              <div className="h-1.5 w-full bg-gradient-to-r from-blue-800 via-amber-400 to-blue-800" />
+              <div className="p-7 sm:p-9 text-center">
+                <div className="w-16 h-16 mx-auto rounded-2xl bg-blue-50 border border-blue-200 flex items-center justify-center shadow-xs">
+                  <CalendarClock className="w-8 h-8 text-blue-700" />
+                </div>
+                <span className="mt-4 inline-block px-3.5 py-1 rounded-full text-xs font-bold bg-sky-50 text-sky-900 border border-sky-200">
+                  {t.preElectionBadge}
+                </span>
+                <h2 className="mt-3.5 text-2xl sm:text-3xl font-bold text-slate-900">
+                  {t.notStartedTitle}
+                </h2>
+                <p className="mt-3 text-sm sm:text-base text-slate-600 leading-relaxed">
+                  {t.notStartedDesc}
+                </p>
+
+                <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left text-xs text-slate-700">
+                  <div className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <Calendar className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span className="font-semibold">
+                      {lang === 'km' ? settings.event_date_km : settings.event_date_en}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <MapPin className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span className="font-semibold">
+                      {lang === 'km' ? settings.venue_km : settings.venue_en}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setRulesOpen(true)}
+                  className="mt-6 inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold shadow-xs transition-colors duration-200 cursor-pointer"
+                >
+                  <BookOpen className="w-4 h-4 text-amber-300" />
+                  <span>{t.viewRulesWhileWaitingBtn}</span>
+                </button>
+              </div>
+            </div>
+          </section>
         ) : settings?.status === 'waiting' ? (
           <section className="max-w-xl mx-auto px-4 py-14 sm:py-20">
             <div className="bg-white rounded-3xl border border-slate-200 shadow-md p-8 text-center">
