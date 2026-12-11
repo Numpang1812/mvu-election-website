@@ -1613,21 +1613,9 @@ export default function AdminPage() {
                           <button
                             type="button"
                             onClick={() => copyText(lastAddedParticipant.code, 'added-code')}
-                            className="rounded-md bg-white px-2.5 py-1 font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 cursor-pointer"
-                          >
-                            {copiedId === 'added-code' ? a.copiedBtn : a.codeValueColumn}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              copyText(
-                                `${window.location.origin}/?code=${lastAddedParticipant.code}`,
-                                'added-link'
-                              )
-                            }
                             className="rounded-md bg-blue-700 px-2.5 py-1 font-semibold text-white hover:bg-blue-800 cursor-pointer"
                           >
-                            {copiedId === 'added-link' ? a.copiedBtn : a.copyLinkBtn}
+                            {copiedId === 'added-code' ? a.copiedBtn : a.copyLinkBtn}
                           </button>
                           <button
                             type="button"
@@ -1881,15 +1869,10 @@ export default function AdminPage() {
                                   <>
                                     <button
                                       type="button"
-                                      onClick={() =>
-                                        copyText(
-                                          `${window.location.origin}/?code=${c.code}`,
-                                          `link-${rowKey}`
-                                        )
-                                      }
+                                      onClick={() => copyText(c.code, `code-${rowKey}`)}
                                       className="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-blue-100 text-slate-700 hover:text-blue-900 cursor-pointer"
                                     >
-                                      {copiedId === `link-${rowKey}` ? a.copiedBtn : a.copyLinkBtn}
+                                      {copiedId === `code-${rowKey}` ? a.copiedBtn : a.copyLinkBtn}
                                     </button>
                                     <button
                                       type="button"
