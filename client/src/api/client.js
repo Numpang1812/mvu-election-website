@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 
 async function apiRequest(url, options = {}) {
+  const { headers: customHeaders, ...restOptions } = options;
   const res = await fetch(url, {
+    ...restOptions,
     headers: {
       'Content-Type': 'application/json',
-      ...(options.headers || {}),
+      ...(customHeaders || {}),
     },
-    ...options,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

@@ -1,4 +1,5 @@
-import { ShieldCheck, AlertTriangle, Loader2, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ShieldCheck, AlertTriangle, Loader2, X, BarChart3 } from 'lucide-react';
 import { useLang } from '../context/LanguageContext';
 import CandidateAvatar from './CandidateAvatar';
 
@@ -7,6 +8,7 @@ export default function ConfirmVoteModal({
   round,
   submitting,
   errorMsg,
+  codeAlreadyUsed = false,
   onCancel,
   onConfirm,
 }) {
@@ -85,9 +87,18 @@ export default function ConfirmVoteModal({
           {errorMsg && (
             <div
               role="alert"
-              className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm font-medium text-rose-800"
+              className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm font-medium text-rose-800 space-y-2.5"
             >
-              {errorMsg}
+              <p>{errorMsg}</p>
+              {codeAlreadyUsed && (
+                <Link
+                  to="/results"
+                  className="inline-flex items-center justify-center gap-1.5 w-full px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-bold shadow-xs transition-colors"
+                >
+                  <BarChart3 className="w-4 h-4" />
+                  <span>{t.viewLiveResultsBtn}</span>
+                </Link>
+              )}
             </div>
           )}
 

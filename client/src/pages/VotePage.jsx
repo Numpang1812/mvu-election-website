@@ -32,6 +32,7 @@ export default function VotePage() {
 
   const [code, setCode] = useState(() => (searchParams.get('code') || '').trim().toUpperCase());
   const [codeStatus, setCodeStatus] = useState(null); // null | 'checking' | 'valid' | 'invalid'
+  const [codeReason, setCodeReason] = useState(null);
   const [codeError, setCodeError] = useState('');
 
   const [selectedId, setSelectedId] = useState(null);
@@ -82,6 +83,7 @@ export default function VotePage() {
         if (prev && prev.settings.active_round !== data.settings.active_round) {
           setSelectedId(null);
           setCodeStatus(null);
+          setCodeReason(null);
           setCodeError('');
         }
         return data;
@@ -106,24 +108,29 @@ export default function VotePage() {
       const cleaned = rawCode.trim().toUpperCase().replace(/\s+/g, '');
       if (!cleaned) {
         setCodeStatus('invalid');
+        setCodeReason('CODE_REQUIRED');
         setCodeError(t.errCodeRequired);
         return false;
       }
       setCodeStatus('checking');
+      setCodeReason(null);
       setCodeError('');
       try {
         const res = await verifyVotingCode(cleaned);
         if (res.valid) {
           setCode(cleaned);
           setCodeStatus('valid');
+          setCodeReason(null);
           setCodeError('');
           return true;
         }
         setCodeStatus('invalid');
+        setCodeReason(res.reason || null);
         setCodeError(mapErrorCode(res.reason, res));
         return false;
       } catch (err) {
         setCodeStatus('invalid');
+        setCodeReason(err.code || null);
         setCodeError(mapErrorCode(err.code, err.payload));
         return false;
       }
@@ -169,6 +176,7 @@ export default function VotePage() {
     setSubmitError('');
     if (!code.trim()) {
       setCodeStatus('invalid');
+      setCodeReason('CODE_REQUIRED');
       setCodeError(t.errCodeRequired);
       codeInputRef.current?.focus();
       codeInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -206,6 +214,7 @@ export default function VotePage() {
       setSubmitError(msg);
       if (err.code?.startsWith('CODE_')) {
         setCodeStatus('invalid');
+        setCodeReason(err.code);
         setCodeError(msg);
       }
     } finally {
@@ -217,6 +226,7 @@ export default function VotePage() {
     setReceipt(null);
     setCode('');
     setCodeStatus(null);
+    setCodeReason(null);
     setCodeError('');
     setSelectedId(null);
     setSearch('');
@@ -333,6 +343,7 @@ export default function VotePage() {
                       setCode(e.target.value.toUpperCase());
                       if (codeStatus) {
                         setCodeStatus(null);
+                        setCodeReason(null);
                         setCodeError('');
                       }
                     }}
@@ -350,6 +361,8 @@ export default function VotePage() {
                     } ${
                       codeStatus === 'valid'
                         ? 'border-emerald-500 text-emerald-950 focus:ring-emerald-500'
+                        : codeStatus === 'invalid' && codeReason === 'CODE_ALREADY_USED'
+                        ? 'border-amber-400 text-amber-950 focus:ring-amber-500'
                         : codeStatus === 'invalid'
                         ? 'border-rose-400 text-rose-950 focus:ring-rose-500'
                         : 'border-slate-300 text-slate-900 focus:border-blue-600 focus:ring-blue-600'
@@ -361,6 +374,7 @@ export default function VotePage() {
                       onClick={() => {
                         setCode('');
                         setCodeStatus(null);
+                        setCodeReason(null);
                         setCodeError('');
                         codeInputRef.current?.focus();
                       }}
@@ -403,10 +417,29 @@ export default function VotePage() {
               {codeStatus === 'invalid' && codeError && (
                 <div
                   role="alert"
-                  className="mt-3 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm font-semibold text-rose-900"
+                  className={`mt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-3.5 py-3 rounded-xl border text-xs sm:text-sm font-semibold ${
+                    codeReason === 'CODE_ALREADY_USED'
+                      ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : 'bg-rose-50 border-rose-200 text-rose-900'
+                  }`}
                 >
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>{codeError}</span>
+                  <div className="flex items-center gap-2">
+                    <AlertCircle
+                      className={`w-4 h-4 shrink-0 ${
+                        codeReason === 'CODE_ALREADY_USED' ? 'text-amber-600' : 'text-rose-600'
+                      }`}
+                    />
+                    <span>{codeError}</span>
+                  </div>
+                  {codeReason === 'CODE_ALREADY_USED' && (
+                    <Link
+                      to="/results"
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-bold shadow-xs transition-colors shrink-0"
+                    >
+                      <BarChart3 className="w-4 h-4" />
+                      <span>{t.viewLiveResultsBtn}</span>
+                    </Link>
+                  )}
                 </div>
               )}
 
@@ -530,6 +563,7 @@ export default function VotePage() {
         round={settings?.active_round ?? 1}
         submitting={submitting}
         errorMsg={submitError}
+        codeAlreadyUsed={codeReason === 'CODE_ALREADY_USED'}
         onCancel={() => {
           if (!submitting) {
             setConfirmOpen(false);
