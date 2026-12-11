@@ -6,6 +6,8 @@ import { broadcastUpdate } from '../sse.js';
 
 const router = Router();
 const SAFE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const OFFICIAL_CODE_LENGTH = 9;
+const ATTENDEE_ORGANIZATIONS = ['Unlisted', 'UME', 'MVU'];
 
 function verifyPasscode(provided) {
   const expected = process.env.ADMIN_PASSCODE || 'mvu2026';
@@ -455,6 +457,51 @@ router.get('/codes', async (req, res) => {
   }
 });
 
+router.post('/participants', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (isLocalhostRequest(req)) {
+    return res.status(400).json({ error: 'OFFICIAL_CODES_REQUIRED' });
+  }
+
+  const { name, search_alias: alias = '', organization } = req.body ?? {};
+  if (typeof name !== 'string' || !name.trim() || name.length > 160 ||
+      typeof alias !== 'string' || alias.length > 160 || !ATTENDEE_ORGANIZATIONS.includes(organization)) {
+    return res.status(400).json({ error: 'INVALID_PARTICIPANT_FIELDS' });
+  }
+
+  let tx;
+  try {
+    tx = await db.transaction('write');
+    let code;
+    let codeId;
+    for (let attempt = 0; attempt < 10 && codeId === undefined; attempt++) {
+      code = generateRandomToken(OFFICIAL_CODE_LENGTH);
+      const { rows } = await tx.execute({
+        sql: `INSERT INTO official_codes (code, is_used)
+              SELECT ?, 0 WHERE NOT EXISTS (SELECT 1 FROM voting_codes WHERE round = 2 AND code = ?)
+              ON CONFLICT(code) DO NOTHING RETURNING id`,
+        args: [code, code],
+      });
+      codeId = rows[0]?.id;
+    }
+    if (codeId === undefined) throw new Error('Unable to generate a unique official code');
+
+    const { rows: [participant] } = await tx.execute({
+      sql: `INSERT INTO official_code_attendees (code_id, attendee_number, attendee_name, search_alias, organization)
+            VALUES (?, (SELECT COALESCE(MAX(attendee_number), 0) + 1 FROM official_code_attendees), ?, ?, ?)
+            RETURNING attendee_number`,
+      args: [codeId, name.trim(), alias.trim(), organization],
+    });
+    await tx.commit();
+    broadcastUpdate('results');
+    res.status(201).json({ code, attendee_number: Number(participant.attendee_number) });
+  } catch (err) {
+    if (tx && !tx.closed) await tx.rollback();
+    console.error('[ADMIN] POST /participants error:', err);
+    res.status(500).json({ error: 'SERVER_ERROR' });
+  }
+});
+
 router.post('/codes/generate', async (req, res) => {
   try {
     const useTestCodes = isLocalhostRequest(req);
@@ -491,7 +538,7 @@ router.post('/codes/generate', async (req, res) => {
       attempts++;
       const candidateCode = prefix
         ? `${prefix}-${generateRandomToken(5)}`
-        : generateRandomToken(9);
+        : generateRandomToken(OFFICIAL_CODE_LENGTH);
       if (existing.has(candidateCode)) continue;
       existing.add(candidateCode);
       newCodes.push(candidateCode);

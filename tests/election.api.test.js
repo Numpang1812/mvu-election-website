@@ -517,6 +517,30 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     assert.ok(local.data.codes.every((code) => !code.attendee_name));
   });
 
+  it('adds a participant and assigns one new official code', async () => {
+    const route = '/api/admin/participants';
+    const participant = { name: 'អ្នកចូលរួម', search_alias: 'Test Attendee', organization: 'UME' };
+    const request = { method: 'POST', body: participant };
+    const unauthorized = await api(route, { ...request, prod: true });
+    assert.equal(unauthorized.status, 401);
+    const local = await api(route, { ...request, admin: true });
+    assert.equal(local.status, 400);
+    const invalid = await api(route, { ...request, prod: true, admin: true, body: { ...participant, organization: 'invalid' } });
+    assert.equal(invalid.status, 400);
+
+    const result = await api(route, { ...request, prod: true, admin: true });
+    assert.equal(result.status, 201);
+    assert.match(result.data.code, /^[A-HJ-NP-Z2-9]{9}$/);
+    assert.equal(result.data.attendee_number, 9);
+    const list = await api('/api/admin/codes?round=1', { prod: true, admin: true });
+    const assigned = list.data.codes.find((item) => item.code === result.data.code);
+    assert.equal(list.data.codes.length, 4);
+    assert.equal(assigned.attendee_name, participant.name);
+    assert.equal(assigned.attendee_search_alias, participant.search_alias);
+    assert.equal(assigned.organization, participant.organization);
+    assert.equal(assigned.is_used, false);
+  });
+
   it('serves API cleanly via Vercel api/index.js serverless handler', async () => {
     const http = await import('node:http');
     const { default: handler } = await import('../api/index.js');

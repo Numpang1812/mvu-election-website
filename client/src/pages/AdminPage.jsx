@@ -144,6 +144,8 @@ export default function AdminPage() {
   const [genPrefix, setGenPrefix] = useState('');
   const [genLabel, setGenLabel] = useState('');
   const [generating, setGenerating] = useState(false);
+  const [participant, setParticipant] = useState({ name: '', search_alias: '', organization: 'Unlisted' });
+  const [addingParticipant, setAddingParticipant] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
 
   // Reset modal state
@@ -404,6 +406,26 @@ export default function AdminPage() {
   };
 
   // Code actions
+  const handleAddParticipant = async (event) => {
+    event.preventDefault();
+    setAddingParticipant(true);
+    try {
+      const { code } = await adminRequest('/participants', passcode, {
+        method: 'POST',
+        body: JSON.stringify(participant),
+      });
+      setParticipant({ name: '', search_alias: '', organization: 'Unlisted' });
+      setCodeFilter('all');
+      setCodeSearch(code);
+      await fetchAll();
+      showToast(a.participantAdded);
+    } catch {
+      showToast(a.participantAddFailed, 'error');
+    } finally {
+      setAddingParticipant(false);
+    }
+  };
+
   const handleGenerateCodes = async (e) => {
     e.preventDefault();
     setGenerating(true);
@@ -1469,6 +1491,40 @@ export default function AdminPage() {
                     </button>
                   </div>
                 </div>
+
+                {codeRoundTab === 1 && overview?.code_mode === 'official' && (
+                  <form onSubmit={handleAddParticipant} className="mb-4 rounded-xl border border-blue-200 bg-blue-50/60 p-4">
+                    <h2 className="mb-3 text-sm font-bold text-slate-900">{a.participantAddHeading}</h2>
+                    <fieldset disabled={addingParticipant} className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_10rem_auto] xl:items-end">
+                      <label className="text-xs font-semibold text-slate-700">
+                        {a.participantNameLabel}
+                        <input required maxLength={160} value={participant.name}
+                          onChange={(event) => setParticipant({ ...participant, name: event.target.value })}
+                          className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
+                      </label>
+                      <label className="text-xs font-semibold text-slate-700">
+                        {a.participantAliasLabel}
+                        <input maxLength={160} value={participant.search_alias}
+                          onChange={(event) => setParticipant({ ...participant, search_alias: event.target.value })}
+                          className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
+                      </label>
+                      <label className="text-xs font-semibold text-slate-700">
+                        {a.codeOrganizationColumn}
+                        <select value={participant.organization}
+                          onChange={(event) => setParticipant({ ...participant, organization: event.target.value })}
+                          className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                          {['Unlisted', 'UME', 'MVU'].map((organization) => (
+                            <option key={organization} value={organization}>{organization}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <button type="submit" className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50">
+                        {addingParticipant ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                        {a.participantAddButton}
+                      </button>
+                    </fieldset>
+                  </form>
+                )}
 
                 <form
                   onSubmit={handleGenerateCodes}
