@@ -1,0 +1,495 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+
+const ADMIN_PASS = 'unit-test-passcode-2026';
+const PROD_HOST = 'vote.mvuac.org';
+
+let tmpDir;
+let server;
+let baseUrl;
+let db;
+
+async function api(route, { method = 'GET', body, prod = false, admin = false, passcode } = {}) {
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (prod) headers['x-forwarded-host'] = PROD_HOST;
+  if (admin) headers['x-admin-passcode'] = passcode ?? ADMIN_PASS;
+
+  const res = await fetch(`${baseUrl}${route}`, {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+describe('MVUAC Election API (isolated SQLite test DB)', () => {
+  before(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mvu-election-test-'));
+    const testDbPath = path.join(tmpDir, 'test.db');
+
+    // Override env BEFORE importing db.js so remote Turso in .env is NEVER touched
+    process.env.TURSO_DATABASE_URL = pathToFileURL(testDbPath).href;
+    process.env.TURSO_AUTH_TOKEN = '';
+    process.env.ADMIN_PASSCODE = ADMIN_PASS;
+    delete process.env.USE_TEST_CODES;
+
+    const dbMod = await import('../server/db.js');
+    const appMod = await import('../server/app.js');
+
+    db = dbMod.db;
+    assert.equal(dbMod.DB_MODE, 'local-sqlite', 'Tests must run on isolated local SQLite, not remote Turso');
+
+    await dbMod.initDatabase();
+
+    // Seed 3 sample production official codes into isolated temp DB
+    await db.batch(
+      [
+        { sql: 'INSERT INTO official_codes (code, is_used) VALUES (?, 0)', args: ['OFFCODE01'] },
+        { sql: 'INSERT INTO official_codes (code, is_used) VALUES (?, 0)', args: ['OFFCODE02'] },
+        { sql: 'INSERT INTO official_codes (code, is_used) VALUES (?, 0)', args: ['OFFCODE03'] },
+      ],
+      'write'
+    );
+
+    const app = appMod.createApp();
+    await new Promise((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const { port } = server.address();
+        baseUrl = `http://127.0.0.1:${port}`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    try {
+      db?.close?.();
+    } catch {
+      // ignore close errors
+    }
+    if (tmpDir) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // ignore Windows temp lock
+      }
+    }
+  });
+
+  it('reports test mode on localhost and official mode on production host', async () => {
+    const localH = await api('/api/health');
+    const prodH = await api('/api/health', { prod: true });
+    assert.equal(localH.status, 200);
+    assert.equal(localH.data.code_mode, 'test');
+    assert.equal(localH.data.db_mode, 'local-sqlite');
+    assert.equal(prodH.data.code_mode, 'official');
+
+    const localEl = await api('/api/election');
+    const prodEl = await api('/api/election', { prod: true });
+    assert.equal(localEl.data.is_test_mode, true);
+    assert.equal(prodEl.data.is_test_mode, false);
+    assert.equal(localEl.data.candidates.length, 9);
+  });
+
+  it('isolates localhost voting to test codes and never touches official_codes', async () => {
+    // Official prod code must be rejected on localhost
+    const prodOnLocal = await api('/api/verify-code', {
+      method: 'POST',
+      body: { code: 'OFFCODE01' },
+    });
+    assert.equal(prodOnLocal.data.valid, false);
+    assert.equal(prodOnLocal.data.reason, 'CODE_INVALID');
+
+    // Demo test code must pass on localhost
+    const demoOnLocal = await api('/api/verify-code', {
+      method: 'POST',
+      body: { code: 'mvu1-demo1' },
+    });
+    assert.equal(demoOnLocal.data.valid, true);
+    assert.equal(demoOnLocal.data.round, 1);
+
+    const el = await api('/api/election');
+    const cand1 = el.data.candidates[0];
+
+    // Vote once -> 201; retry -> 409 CODE_ALREADY_USED
+    const v1 = await api('/api/vote', {
+      method: 'POST',
+      body: { code: 'MVU1-DEMO1', candidateId: cand1.id },
+    });
+    assert.equal(v1.status, 201);
+    assert.equal(v1.data.success, true);
+    assert.match(v1.data.receipt_hash, /^MVU-[A-F0-9]{6}$/);
+
+    const vDup = await api('/api/vote', {
+      method: 'POST',
+      body: { code: 'MVU1-DEMO1', candidateId: cand1.id },
+    });
+    assert.equal(vDup.status, 409);
+    assert.equal(vDup.data.error, 'CODE_ALREADY_USED');
+
+    // Confirm votes table preserves secret ballot (no voting code column stored)
+    const voteCols = await db.execute('PRAGMA table_info(votes)');
+    const colNames = voteCols.rows.map((r) => String(r.name));
+    assert.equal(colNames.includes('code'), false);
+    assert.equal(colNames.includes('voting_code'), false);
+
+    // Localhost results count 15 test codes (1 used) and 1 test vote
+    const localRes = await api('/api/results?round=1');
+    assert.equal(localRes.data.total_codes, 15);
+    assert.equal(localRes.data.used_codes, 1);
+    assert.equal(localRes.data.total_votes, 1);
+
+    // Production official_codes AND production votes must remain 100% untouched (0 used, 0 votes)
+    const offRow = await db.execute(
+      'SELECT (SELECT COUNT(*) FROM official_codes) AS total, (SELECT SUM(is_used) FROM official_codes) AS used, (SELECT COUNT(*) FROM votes) AS prod_votes, (SELECT COUNT(*) FROM test_votes) AS test_votes'
+    );
+    assert.equal(Number(offRow.rows[0].total), 3);
+    assert.equal(Number(offRow.rows[0].used), 0);
+    assert.equal(Number(offRow.rows[0].prod_votes), 0);
+    assert.equal(Number(offRow.rows[0].test_votes), 1);
+
+    // Prod /results must still see 0 votes even while localhost has 1 test vote
+    const prodResWhileLocalVoted = await api('/api/results?round=1', { prod: true });
+    assert.equal(prodResWhileLocalVoted.data.total_votes, 0);
+
+    // Reset Round 1 on localhost resets test_votes + test codes only
+    const resetRes = await api('/api/admin/reset-round', {
+      method: 'POST',
+      admin: true,
+      body: { round: 1, confirm: 'RESET' },
+    });
+    assert.equal(resetRes.status, 200);
+    assert.equal(resetRes.data.code_mode, 'test');
+
+    const demoAgain = await api('/api/verify-code', {
+      method: 'POST',
+      body: { code: 'MVU1-DEMO1' },
+    });
+    assert.equal(demoAgain.data.valid, true);
+  });
+
+  it('uses official_codes exclusively on production host and blocks test codes', async () => {
+    const demoOnProd = await api('/api/verify-code', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'MVU1-DEMO1' },
+    });
+    assert.equal(demoOnProd.data.valid, false);
+    assert.equal(demoOnProd.data.reason, 'CODE_INVALID');
+
+    const offOnProd = await api('/api/verify-code', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE01' },
+    });
+    assert.equal(offOnProd.data.valid, true);
+
+    const el = await api('/api/election', { prod: true });
+    const c1 = el.data.candidates[0];
+    const c2 = el.data.candidates[1];
+
+    const v1 = await api('/api/vote', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE01', candidateId: c1.id },
+    });
+    assert.equal(v1.status, 201);
+
+    const vDup = await api('/api/vote', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE01', candidateId: c2.id },
+    });
+    assert.equal(vDup.status, 409);
+    assert.equal(vDup.data.error, 'CODE_ALREADY_USED');
+
+    const prodRes = await api('/api/results?round=1', { prod: true });
+    assert.equal(prodRes.data.total_codes, 3);
+    assert.equal(prodRes.data.used_codes, 1);
+    assert.equal(prodRes.data.total_votes, 1);
+    // Official >0 vote rule: only 1 candidate has votes -> only 1 qualified (not 9 or 11)
+    assert.equal(prodRes.data.candidates.filter((c) => c.qualified).length, 1);
+
+    // Localhost /results must NOT see prod votes, and localhost reset must NOT wipe prod votes
+    const localResDuringProd = await api('/api/results?round=1');
+    assert.equal(localResDuringProd.data.total_votes, 0);
+    await api('/api/admin/reset-round', {
+      method: 'POST',
+      admin: true,
+      body: { round: 1, confirm: 'RESET' },
+    });
+    const prodStillIntact = await api('/api/results?round=1', { prod: true });
+    assert.equal(prodStillIntact.data.total_votes, 1);
+    assert.equal(prodStillIntact.data.used_codes, 1);
+
+    // Clean reset on prod host for subsequent tests
+    await api('/api/admin/reset-round', {
+      method: 'POST',
+      prod: true,
+      admin: true,
+      body: { round: 1, confirm: 'RESET' },
+    });
+  });
+
+  it('enforces waiting and closed election status gates', async () => {
+    const el = await api('/api/election');
+    const candId = el.data.candidates[0].id;
+
+    // Waiting
+    await api('/api/admin/settings', { method: 'PATCH', admin: true, body: { status: 'waiting' } });
+    const wVerify = await api('/api/verify-code', { method: 'POST', body: { code: 'MVU1-DEMO1' } });
+    const wVote = await api('/api/vote', { method: 'POST', body: { code: 'MVU1-DEMO1', candidateId: candId } });
+    assert.equal(wVerify.data.reason, 'ELECTION_WAITING');
+    assert.equal(wVote.status, 403);
+    assert.equal(wVote.data.error, 'ELECTION_WAITING');
+
+    // Closed
+    await api('/api/admin/settings', { method: 'PATCH', admin: true, body: { status: 'closed' } });
+    const cVerify = await api('/api/verify-code', { method: 'POST', body: { code: 'MVU1-DEMO1' } });
+    const cVote = await api('/api/vote', { method: 'POST', body: { code: 'MVU1-DEMO1', candidateId: candId } });
+    assert.equal(cVerify.data.reason, 'ELECTION_CLOSED');
+    assert.equal(cVote.status, 403);
+    assert.equal(cVote.data.error, 'ELECTION_CLOSED');
+
+    // Restore open
+    await api('/api/admin/settings', { method: 'PATCH', admin: true, body: { status: 'open' } });
+  });
+
+  it('runs full 2-round flow: R1 cutoff tie detection, R2 promotion, wrong-round guard, President & VP ranking', async () => {
+    const el = await api('/api/election');
+    const [c1, c2, c3] = el.data.candidates;
+
+    // Set seats_count = 2 temporarily to test cutoff tie detection (#2 and #3 tied at 1 vote each)
+    await api('/api/admin/settings', { method: 'PATCH', admin: true, body: { seats_count: 2 } });
+
+    await api('/api/vote', { method: 'POST', body: { code: 'MVU1-DEMO1', candidateId: c1.id } });
+    await api('/api/vote', { method: 'POST', body: { code: 'MVU1-DEMO2', candidateId: c1.id } });
+    await api('/api/vote', { method: 'POST', body: { code: 'MVU1-DEMO3', candidateId: c2.id } });
+    await api('/api/vote', { method: 'POST', body: { code: 'MVU1-DEMO4', candidateId: c3.id } });
+
+    const r1Tied = await api('/api/results?round=1');
+    assert.equal(r1Tied.data.ties.round1_cutoff, true);
+
+    // Break tie in favor of c2
+    await api('/api/vote', { method: 'POST', body: { code: 'MVU1-DEMO5', candidateId: c2.id } });
+    const r1Clean = await api('/api/results?round=1');
+    assert.equal(r1Clean.data.ties.round1_cutoff, false);
+    assert.equal(r1Clean.data.candidates.filter((c) => c.qualified).length, 2);
+
+    // Promote Top 2 to Round 2 + auto-generate 2 Round 2 secret codes
+    const adv = await api('/api/admin/advance-round-2', {
+      method: 'POST',
+      admin: true,
+      body: { generate_codes: true, open_immediately: true },
+    });
+    assert.equal(adv.status, 200);
+    assert.equal(adv.data.promoted_count, 2);
+    assert.equal(adv.data.generated_codes.length, 2);
+
+    // Round 1 code must be rejected during Round 2 with CODE_WRONG_ROUND
+    const r1CodeInR2 = await api('/api/verify-code', {
+      method: 'POST',
+      body: { code: 'MVU1-A7K2' },
+    });
+    assert.equal(r1CodeInR2.data.valid, false);
+    assert.equal(r1CodeInR2.data.reason, 'CODE_WRONG_ROUND');
+    assert.equal(r1CodeInR2.data.code_round, 1);
+    assert.equal(r1CodeInR2.data.active_round, 2);
+
+    // Non-qualified candidate (c3) must be rejected in Round 2
+    const r2Code1 = adv.data.generated_codes[0].code;
+    const r2Code2 = adv.data.generated_codes[1].code;
+    const badCand = await api('/api/vote', {
+      method: 'POST',
+      body: { code: r2Code1, candidateId: c3.id },
+    });
+    assert.equal(badCand.status, 400);
+    assert.equal(badCand.data.error, 'CANDIDATE_NOT_ELIGIBLE');
+
+    // Cast R2 votes: 2 votes for c1? Wait - let's generate 1 extra R2 code so c1 gets 2 and c2 gets 1
+    const extra = await api('/api/admin/codes/generate', {
+      method: 'POST',
+      admin: true,
+      body: { round: 2, count: 1, prefix: 'MVU2' },
+    });
+    const r2Code3 = extra.data.codes[0];
+
+    await api('/api/vote', { method: 'POST', body: { code: r2Code1, candidateId: c1.id } });
+    await api('/api/vote', { method: 'POST', body: { code: r2Code2, candidateId: c1.id } });
+    await api('/api/vote', { method: 'POST', body: { code: r2Code3, candidateId: c2.id } });
+
+    const r2Res = await api('/api/results?round=2');
+    assert.equal(r2Res.data.candidates[0].id, c1.id);
+    assert.equal(r2Res.data.candidates[0].role_awarded, 'president');
+    assert.equal(r2Res.data.candidates[1].id, c2.id);
+    assert.equal(r2Res.data.candidates[1].role_awarded, 'vice_president');
+  });
+
+  it('protects admin routes with passcode and supports candidate & code CRUD', async () => {
+    const unauth = await api('/api/admin/overview');
+    assert.equal(unauth.status, 401);
+
+    const badPass = await api('/api/admin/verify', {
+      method: 'POST',
+      body: { passcode: 'wrong-pass' },
+    });
+    assert.equal(badPass.status, 401);
+
+    // Create candidate #99, reject duplicate #99, update, delete
+    const created = await api('/api/admin/candidates', {
+      method: 'POST',
+      admin: true,
+      body: { ballot_number: 99, name_km: 'សាកល្បង', name_en: 'Test Candidate' },
+    });
+    assert.equal(created.status, 201);
+
+    const dup = await api('/api/admin/candidates', {
+      method: 'POST',
+      admin: true,
+      body: { ballot_number: 99, name_km: 'ស្ទួន', name_en: 'Dup' },
+    });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.data.error, 'BALLOT_NUMBER_EXISTS');
+
+    const upd = await api(`/api/admin/candidates/${created.data.id}`, {
+      method: 'PUT',
+      admin: true,
+      body: { name_en: 'Updated Candidate' },
+    });
+    assert.equal(upd.status, 200);
+
+    const del = await api(`/api/admin/candidates/${created.data.id}`, {
+      method: 'DELETE',
+      admin: true,
+    });
+    assert.equal(del.status, 200);
+
+    // Reset guard requires exact 'RESET' confirmation string
+    const badReset = await api('/api/admin/reset-round', {
+      method: 'POST',
+      admin: true,
+      body: { round: 1, confirm: 'NOPE' },
+    });
+    assert.equal(badReset.status, 400);
+    assert.equal(badReset.data.error, 'CONFIRMATION_REQUIRED');
+  });
+
+  it('supports manual Round 2 candidate selection, round open/close, and code revoke/re-enable', async () => {
+    // Reset to clean Round 1 open first
+    await api('/api/admin/reset-round', { method: 'POST', admin: true, body: { round: 1, confirm: 'RESET' } });
+    await api('/api/admin/reset-round', { method: 'POST', admin: true, body: { round: 2, confirm: 'RESET' } });
+    await api('/api/admin/settings', { method: 'PATCH', admin: true, body: { active_round: 1, status: 'open' } });
+
+    // Revoke a localhost test code -> verify rejects as used -> re-enable -> valid again (official_codes untouched)
+    const localCodes = await api('/api/admin/codes?round=1', { admin: true });
+    const targetLocal = localCodes.data.codes.find((c) => c.code === 'MVU1-DEMO2');
+    assert.ok(targetLocal);
+
+    const revLocal = await api(`/api/admin/codes/${targetLocal.id}`, {
+      method: 'PATCH',
+      admin: true,
+      body: { round: 1, is_used: true },
+    });
+    assert.equal(revLocal.status, 200);
+    assert.equal(revLocal.data.is_used, true);
+
+    const checkRevoked = await api('/api/verify-code', {
+      method: 'POST',
+      body: { code: 'MVU1-DEMO2' },
+    });
+    assert.equal(checkRevoked.data.valid, false);
+    assert.equal(checkRevoked.data.reason, 'CODE_ALREADY_USED');
+
+    // Confirm prod official_codes stayed untouched while localhost revoked test code
+    const prodStillClean = await api('/api/results?round=1', { prod: true });
+    assert.equal(prodStillClean.data.used_codes, 0);
+
+    const restoreLocal = await api(`/api/admin/codes/${targetLocal.id}`, {
+      method: 'PATCH',
+      admin: true,
+      body: { round: 1, is_used: false },
+    });
+    assert.equal(restoreLocal.status, 200);
+    const checkRestored = await api('/api/verify-code', {
+      method: 'POST',
+      body: { code: 'MVU1-DEMO2' },
+    });
+    assert.equal(checkRestored.data.valid, true);
+
+    // Same revoke/make-available test on prod host (official_codes)
+    const prodCodes = await api('/api/admin/codes?round=1', { prod: true, admin: true });
+    const targetProd = prodCodes.data.codes.find((c) => c.code === 'OFFCODE02');
+    assert.ok(targetProd);
+
+    await api(`/api/admin/codes/${targetProd.id}`, {
+      method: 'PATCH',
+      prod: true,
+      admin: true,
+      body: { round: 1, is_used: true },
+    });
+    const prodRevCheck = await api('/api/verify-code', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE02' },
+    });
+    assert.equal(prodRevCheck.data.reason, 'CODE_ALREADY_USED');
+
+    await api(`/api/admin/codes/${targetProd.id}`, {
+      method: 'PATCH',
+      prod: true,
+      admin: true,
+      body: { round: 1, is_used: false },
+    });
+    const prodRestoreCheck = await api('/api/verify-code', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'OFFCODE02' },
+    });
+    assert.equal(prodRestoreCheck.data.valid, true);
+
+    // Close Round 1 -> Commence Round 2 with explicit candidate_ids -> Open Round 2 -> Close Round 2
+    const closeR1 = await api('/api/admin/settings', {
+      method: 'PATCH',
+      admin: true,
+      body: { active_round: 1, status: 'closed' },
+    });
+    assert.equal(closeR1.data.settings.status, 'closed');
+
+    const ov = await api('/api/admin/overview', { admin: true });
+    const picked = [ov.data.candidates[2].id, ov.data.candidates[4].id, ov.data.candidates[6].id];
+
+    const manualAdv = await api('/api/admin/advance-round-2', {
+      method: 'POST',
+      admin: true,
+      body: { candidate_ids: picked, generate_codes: true, open_immediately: true },
+    });
+    assert.equal(manualAdv.status, 200);
+    assert.equal(manualAdv.data.promoted_count, 3);
+    assert.equal(manualAdv.data.status, 'open');
+
+    const r2Ballot = await api('/api/election');
+    assert.equal(r2Ballot.data.settings.active_round, 2);
+    assert.equal(r2Ballot.data.settings.status, 'open');
+    assert.deepEqual(
+      r2Ballot.data.candidates.map((c) => c.id).sort((a, b) => a - b),
+      [...picked].sort((a, b) => a - b)
+    );
+
+    const closeR2 = await api('/api/admin/settings', {
+      method: 'PATCH',
+      admin: true,
+      body: { active_round: 2, status: 'closed' },
+    });
+    assert.equal(closeR2.data.settings.active_round, 2);
+    assert.equal(closeR2.data.settings.status, 'closed');
+  });
+});

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { db, DB_MODE, getSettings, getResultsData } from '../db.js';
+import { isLocalhostRequest } from '../envMode.js';
 import { broadcastUpdate } from '../sse.js';
 
 const router = Router();
@@ -44,37 +45,57 @@ router.use(requireAdmin);
 // Full admin overview
 router.get('/overview', async (req, res) => {
   try {
-    const [settings, r1Results, r2Results, allCandRes, codeStatsRes] = await Promise.all([
-      getSettings(),
-      getResultsData(1),
-      getResultsData(2),
-      db.execute(`
-        SELECT c.*,
-          (SELECT COUNT(*) FROM votes v1 WHERE v1.candidate_id = c.id AND v1.round = 1) AS r1_votes,
-          (SELECT COUNT(*) FROM votes v2 WHERE v2.candidate_id = c.id AND v2.round = 2) AS r2_votes
-        FROM candidates c
-        ORDER BY c.ballot_number ASC
-      `),
-      db.execute(`
-        SELECT round,
-          COUNT(*) AS total,
-          SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used
-        FROM voting_codes
-        GROUP BY round
-      `),
-    ]);
+    const useTestCodes = isLocalhostRequest(req);
+    const votesTable = useTestCodes ? 'test_votes' : 'votes';
+    const [settings, r1Results, r2Results, allCandRes, r1CodeStatsRes, r2CodeStatsRes] =
+      await Promise.all([
+        getSettings(),
+        getResultsData(1, { useTestCodes }),
+        getResultsData(2, { useTestCodes }),
+        db.execute(`
+          SELECT c.*,
+            (SELECT COUNT(*) FROM ${votesTable} v1 WHERE v1.candidate_id = c.id AND v1.round = 1) AS r1_votes,
+            (SELECT COUNT(*) FROM ${votesTable} v2 WHERE v2.candidate_id = c.id AND v2.round = 2) AS r2_votes
+          FROM candidates c
+          ORDER BY c.ballot_number ASC
+        `),
+        useTestCodes
+          ? db.execute(`
+              SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used
+              FROM voting_codes
+              WHERE round = 1
+            `)
+          : db.execute(`
+              SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used
+              FROM official_codes
+            `),
+        db.execute(`
+          SELECT
+            COUNT(*) AS total,
+            SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used
+          FROM voting_codes
+          WHERE round = 2
+        `),
+      ]);
 
     const codeStats = {
-      1: { total: 0, used: 0 },
-      2: { total: 0, used: 0 },
+      1: {
+        total: Number(r1CodeStatsRes.rows[0]?.total ?? 0),
+        used: Number(r1CodeStatsRes.rows[0]?.used ?? 0),
+      },
+      2: {
+        total: Number(r2CodeStatsRes.rows[0]?.total ?? 0),
+        used: Number(r2CodeStatsRes.rows[0]?.used ?? 0),
+      },
     };
-    for (const row of codeStatsRes.rows) {
-      const r = Number(row.round);
-      codeStats[r] = { total: Number(row.total), used: Number(row.used ?? 0) };
-    }
 
     res.json({
       db_mode: DB_MODE,
+      code_mode: useTestCodes ? 'test' : 'official',
       settings,
       code_stats: codeStats,
       round1: r1Results,
@@ -106,10 +127,11 @@ router.get('/overview', async (req, res) => {
 // Update election settings (round, status, seats, event metadata)
 router.patch('/settings', async (req, res) => {
   try {
+    const body = req.body || {};
     const current = await getSettings();
-    const activeRound = req.body.active_round !== undefined ? Number(req.body.active_round) : current.active_round;
-    const status = req.body.status !== undefined ? String(req.body.status) : current.status;
-    const seatsCount = req.body.seats_count !== undefined ? Number(req.body.seats_count) : current.seats_count;
+    const activeRound = body.active_round !== undefined ? Number(body.active_round) : current.active_round;
+    const status = body.status !== undefined ? String(body.status) : current.status;
+    const seatsCount = body.seats_count !== undefined ? Number(body.seats_count) : current.seats_count;
 
     if (![1, 2].includes(activeRound)) {
       return res.status(400).json({ error: 'INVALID_ROUND' });
@@ -156,14 +178,31 @@ router.patch('/settings', async (req, res) => {
   }
 });
 
-// Promote Round 1 top winners (>0 votes, up to seats_count) into Round 2 + optionally generate R2 codes
+// Promote selected candidates (or default Top N Round 1 winners with >0 votes) into Round 2
 router.post('/advance-round-2', async (req, res) => {
   try {
-    const r1 = await getResultsData(1);
-    const winners = r1.candidates.filter((c) => c.qualified);
+    const useTestCodes = isLocalhostRequest(req);
+    const r1 = await getResultsData(1, { useTestCodes });
 
-    if (winners.length === 0) {
-      return res.status(400).json({ error: 'NO_ROUND1_WINNERS' });
+    const requestedIds = Array.isArray(req.body?.candidate_ids)
+      ? [...new Set(req.body.candidate_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))]
+      : null;
+
+    let winners;
+    if (requestedIds !== null) {
+      if (requestedIds.length === 0) {
+        return res.status(400).json({ error: 'NO_CANDIDATES_SELECTED' });
+      }
+      const idSet = new Set(requestedIds);
+      winners = r1.candidates.filter((c) => idSet.has(c.id));
+      if (winners.length === 0) {
+        return res.status(400).json({ error: 'NO_CANDIDATES_SELECTED' });
+      }
+    } else {
+      winners = r1.candidates.filter((c) => c.qualified);
+      if (winners.length === 0) {
+        return res.status(400).json({ error: 'NO_ROUND1_WINNERS' });
+      }
     }
 
     const winnerIds = winners.map((w) => w.id);
@@ -207,6 +246,7 @@ router.post('/advance-round-2', async (req, res) => {
 
     res.json({
       promoted_count: winners.length,
+      status: openImmediately ? 'open' : 'waiting',
       winners: winners.map((w) => ({
         id: w.id,
         ballot_number: w.ballot_number,
@@ -324,8 +364,14 @@ router.put('/candidates/:id', async (req, res) => {
 router.delete('/candidates/:id', async (req, res) => {
   try {
     const id = Number(req.params.id);
-    await db.execute({ sql: 'DELETE FROM votes WHERE candidate_id = ?', args: [id] });
-    await db.execute({ sql: 'DELETE FROM candidates WHERE id = ?', args: [id] });
+    await db.batch(
+      [
+        { sql: 'DELETE FROM votes WHERE candidate_id = ?', args: [id] },
+        { sql: 'DELETE FROM test_votes WHERE candidate_id = ?', args: [id] },
+        { sql: 'DELETE FROM candidates WHERE id = ?', args: [id] },
+      ],
+      'write'
+    );
     broadcastUpdate('results');
     res.json({ ok: true });
   } catch (err) {
@@ -335,26 +381,66 @@ router.delete('/candidates/:id', async (req, res) => {
 });
 
 // Voting Codes management
+// Localhost (useTestCodes): Round 1 uses `voting_codes WHERE round = 1` (never touches `official_codes`)
+// Production (!useTestCodes): Round 1 uses `official_codes`
 router.get('/codes', async (req, res) => {
   try {
+    const useTestCodes = isLocalhostRequest(req);
     const round = req.query.round ? Number(req.query.round) : null;
-    const sql =
-      round === 1 || round === 2
-        ? 'SELECT id, code, round, label, is_used, used_at, created_at FROM voting_codes WHERE round = ? ORDER BY is_used ASC, id DESC'
-        : 'SELECT id, code, round, label, is_used, used_at, created_at FROM voting_codes ORDER BY round ASC, is_used ASC, id DESC';
+    const codes = [];
 
-    const result = await db.execute(round === 1 || round === 2 ? { sql, args: [round] } : sql);
-    res.json({
-      codes: result.rows.map((r) => ({
-        id: Number(r.id),
-        code: String(r.code),
-        round: Number(r.round),
-        label: String(r.label || ''),
-        is_used: Number(r.is_used) === 1,
-        used_at: r.used_at ? String(r.used_at) : null,
-        created_at: String(r.created_at),
-      })),
-    });
+    if (round === null || round === 1) {
+      if (useTestCodes) {
+        const r1Res = await db.execute(
+          'SELECT id, code, round, label, is_used, used_at, created_at FROM voting_codes WHERE round = 1 ORDER BY is_used ASC, id DESC'
+        );
+        for (const r of r1Res.rows) {
+          codes.push({
+            id: Number(r.id),
+            code: String(r.code),
+            round: 1,
+            label: String(r.label || ''),
+            is_used: Number(r.is_used) === 1,
+            used_at: r.used_at ? String(r.used_at) : null,
+            created_at: String(r.created_at),
+          });
+        }
+      } else {
+        const r1Res = await db.execute(
+          'SELECT id, code, is_used FROM official_codes ORDER BY is_used ASC, id ASC'
+        );
+        for (const r of r1Res.rows) {
+          codes.push({
+            id: Number(r.id),
+            code: String(r.code),
+            round: 1,
+            label: '',
+            is_used: Number(r.is_used) === 1,
+            used_at: null,
+            created_at: null,
+          });
+        }
+      }
+    }
+
+    if (round === null || round === 2) {
+      const r2Res = await db.execute(
+        'SELECT id, code, round, label, is_used, used_at, created_at FROM voting_codes WHERE round = 2 ORDER BY is_used ASC, id DESC'
+      );
+      for (const r of r2Res.rows) {
+        codes.push({
+          id: Number(r.id),
+          code: String(r.code),
+          round: 2,
+          label: String(r.label || ''),
+          is_used: Number(r.is_used) === 1,
+          used_at: r.used_at ? String(r.used_at) : null,
+          created_at: String(r.created_at),
+        });
+      }
+    }
+
+    res.json({ code_mode: useTestCodes ? 'test' : 'official', codes });
   } catch (err) {
     console.error('[ADMIN] GET /codes error:', err);
     res.status(500).json({ error: 'SERVER_ERROR' });
@@ -363,9 +449,11 @@ router.get('/codes', async (req, res) => {
 
 router.post('/codes/generate', async (req, res) => {
   try {
+    const useTestCodes = isLocalhostRequest(req);
     const round = Number(req.body?.round ?? 1);
     const count = Math.min(Math.max(Number(req.body?.count ?? 10), 1), 500);
-    const prefix = String(req.body?.prefix || (round === 1 ? 'MVU1' : 'MVU2'))
+    const defaultPrefix = round === 2 ? 'MVU2' : useTestCodes ? 'TEST' : '';
+    const prefix = String(req.body?.prefix ?? defaultPrefix)
       .trim()
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '')
@@ -376,8 +464,16 @@ router.post('/codes/generate', async (req, res) => {
       return res.status(400).json({ error: 'INVALID_ROUND' });
     }
 
-    const existingRes = await db.execute('SELECT code FROM voting_codes');
-    const existing = new Set(existingRes.rows.map((r) => String(r.code)));
+    const existingQueries = useTestCodes
+      ? [db.execute('SELECT code FROM voting_codes')]
+      : [
+          db.execute('SELECT code FROM official_codes'),
+          db.execute('SELECT code FROM voting_codes WHERE round = 2'),
+        ];
+    const existingResults = await Promise.all(existingQueries);
+    const existing = new Set(
+      existingResults.flatMap((resSet) => resSet.rows.map((r) => String(r.code)))
+    );
 
     const newCodes = [];
     const stmts = [];
@@ -385,14 +481,23 @@ router.post('/codes/generate', async (req, res) => {
 
     while (newCodes.length < count && attempts < count * 10) {
       attempts++;
-      const candidateCode = `${prefix}-${generateRandomToken(5)}`;
+      const candidateCode = prefix
+        ? `${prefix}-${generateRandomToken(5)}`
+        : generateRandomToken(9);
       if (existing.has(candidateCode)) continue;
       existing.add(candidateCode);
       newCodes.push(candidateCode);
-      stmts.push({
-        sql: 'INSERT INTO voting_codes (code, round, label) VALUES (?, ?, ?)',
-        args: [candidateCode, round, label],
-      });
+      if (round === 1 && !useTestCodes) {
+        stmts.push({
+          sql: 'INSERT INTO official_codes (code, is_used) VALUES (?, 0)',
+          args: [candidateCode],
+        });
+      } else {
+        stmts.push({
+          sql: 'INSERT INTO voting_codes (code, round, label) VALUES (?, ?, ?)',
+          args: [candidateCode, round, label],
+        });
+      }
     }
 
     await db.batch(stmts, 'write');
@@ -404,13 +509,62 @@ router.post('/codes/generate', async (req, res) => {
   }
 });
 
+// Revoke an unused code (is_used = true) or make a used/revoked code available again (is_used = false)
+router.patch('/codes/:id', async (req, res) => {
+  try {
+    const useTestCodes = isLocalhostRequest(req);
+    const id = Number(req.params.id);
+    const round = Number(req.body?.round ?? req.query.round ?? 1);
+    const isUsed = Boolean(req.body?.is_used);
+
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'INVALID_ID' });
+    }
+    if (![1, 2].includes(round)) {
+      return res.status(400).json({ error: 'INVALID_ROUND' });
+    }
+
+    const usedVal = isUsed ? 1 : 0;
+    const usedAt = isUsed ? new Date().toISOString() : null;
+
+    const result =
+      round === 1 && !useTestCodes
+        ? await db.execute({
+            sql: 'UPDATE official_codes SET is_used = ? WHERE id = ?',
+            args: [usedVal, id],
+          })
+        : await db.execute({
+            sql: 'UPDATE voting_codes SET is_used = ?, used_at = ? WHERE id = ? AND round = ?',
+            args: [usedVal, usedAt, id, round],
+          });
+
+    if (result.rowsAffected === 0) {
+      return res.status(404).json({ error: 'CODE_NOT_FOUND' });
+    }
+
+    broadcastUpdate('results');
+    res.json({ ok: true, id, round, is_used: isUsed });
+  } catch (err) {
+    console.error('[ADMIN] PATCH /codes/:id error:', err);
+    res.status(500).json({ error: 'SERVER_ERROR' });
+  }
+});
+
 router.delete('/codes/:id', async (req, res) => {
   try {
+    const useTestCodes = isLocalhostRequest(req);
     const id = Number(req.params.id);
-    const result = await db.execute({
-      sql: 'DELETE FROM voting_codes WHERE id = ? AND is_used = 0',
-      args: [id],
-    });
+    const round = Number(req.query.round || 1);
+    const result =
+      round === 1 && !useTestCodes
+        ? await db.execute({
+            sql: 'DELETE FROM official_codes WHERE id = ? AND is_used = 0',
+            args: [id],
+          })
+        : await db.execute({
+            sql: 'DELETE FROM voting_codes WHERE id = ? AND round = ? AND is_used = 0',
+            args: [id, round],
+          });
     if (result.rowsAffected === 0) {
       return res.status(400).json({ error: 'CANNOT_DELETE_USED_OR_MISSING' });
     }
@@ -423,8 +577,10 @@ router.delete('/codes/:id', async (req, res) => {
 });
 
 // Reset votes & mark codes unused for a specific round (for rehearsal cleanup)
+// On localhost, NEVER resets production `votes` or `official_codes`!
 router.post('/reset-round', async (req, res) => {
   try {
+    const useTestCodes = isLocalhostRequest(req);
     const round = Number(req.body?.round);
     if (![1, 2].includes(round)) {
       return res.status(400).json({ error: 'INVALID_ROUND' });
@@ -433,16 +589,28 @@ router.post('/reset-round', async (req, res) => {
       return res.status(400).json({ error: 'CONFIRMATION_REQUIRED' });
     }
 
-    const stmts = [
-      { sql: 'DELETE FROM votes WHERE round = ?', args: [round] },
-      { sql: 'UPDATE voting_codes SET is_used = 0, used_at = NULL WHERE round = ?', args: [round] },
-    ];
-    if (round === 1) {
-      stmts.push({ sql: 'UPDATE candidates SET in_round_2 = 0', args: [] });
-    }
+    const stmts = useTestCodes
+      ? [
+          { sql: 'DELETE FROM test_votes WHERE round = ?', args: [round] },
+          {
+            sql: 'UPDATE voting_codes SET is_used = 0, used_at = NULL WHERE round = ?',
+            args: [round],
+          },
+          ...(round === 1 ? [{ sql: 'UPDATE candidates SET in_round_2 = 0', args: [] }] : []),
+        ]
+      : round === 1
+      ? [
+          { sql: 'DELETE FROM votes WHERE round = 1', args: [] },
+          { sql: 'UPDATE official_codes SET is_used = 0', args: [] },
+          { sql: 'UPDATE candidates SET in_round_2 = 0', args: [] },
+        ]
+      : [
+          { sql: 'DELETE FROM votes WHERE round = 2', args: [] },
+          { sql: 'UPDATE voting_codes SET is_used = 0, used_at = NULL WHERE round = 2', args: [] },
+        ];
     await db.batch(stmts, 'write');
     broadcastUpdate('results');
-    res.json({ ok: true, round });
+    res.json({ ok: true, round, code_mode: useTestCodes ? 'test' : 'official' });
   } catch (err) {
     console.error('[ADMIN] reset-round error:', err);
     res.status(500).json({ error: 'SERVER_ERROR' });

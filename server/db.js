@@ -12,7 +12,7 @@ let dbMode;
 
 if (tursoUrl) {
   dbUrl = tursoUrl;
-  dbMode = 'turso';
+  dbMode = tursoUrl.startsWith('file:') ? 'local-sqlite' : 'turso';
 } else {
   const dataDir = path.resolve(process.cwd(), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -59,6 +59,11 @@ export async function initDatabase() {
         in_round_2 INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       )`,
+      `CREATE TABLE IF NOT EXISTS official_codes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL UNIQUE,
+        is_used INTEGER NOT NULL DEFAULT 0 CHECK (is_used IN (0, 1))
+      )`,
       `CREATE TABLE IF NOT EXISTS voting_codes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         code TEXT NOT NULL UNIQUE,
@@ -76,8 +81,18 @@ export async function initDatabase() {
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE
       )`,
+      `CREATE TABLE IF NOT EXISTS test_votes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        round INTEGER NOT NULL CHECK (round IN (1, 2)),
+        candidate_id INTEGER NOT NULL,
+        receipt_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE
+      )`,
       `CREATE INDEX IF NOT EXISTS idx_votes_round_candidate ON votes(round, candidate_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_test_votes_round_candidate ON test_votes(round, candidate_id)`,
       `CREATE INDEX IF NOT EXISTS idx_codes_round_used ON voting_codes(round, is_used)`,
+      `CREATE INDEX IF NOT EXISTS idx_official_codes_used ON official_codes(is_used)`,
     ],
     'write'
   );
@@ -122,18 +137,24 @@ export async function initDatabase() {
       ],
     }));
 
-    const existingCodes = await db.execute('SELECT COUNT(*) AS cnt FROM voting_codes');
-    if (Number(existingCodes.rows[0]?.cnt ?? 0) === 0) {
-      for (const item of SEED_R1_CODES) {
-        stmts.push({
-          sql: `INSERT OR IGNORE INTO voting_codes (code, round, label) VALUES (?, 1, ?)`,
-          args: [item.code, item.label],
-        });
-      }
-    }
-
     await db.batch(stmts, 'write');
-    console.log(`[DB] Seeded ${SEED_CANDIDATES.length} mock candidates & ${SEED_R1_CODES.length} demo R1 codes.`);
+    console.log(`[DB] Seeded ${SEED_CANDIDATES.length} candidates.`);
+  }
+
+  // Always ensure Round 1 test codes exist in voting_codes for localhost testing
+  // (never writes demo codes into production `official_codes`)
+  const existingTestCodes = await db.execute(
+    'SELECT COUNT(*) AS cnt FROM voting_codes WHERE round = 1'
+  );
+  if (Number(existingTestCodes.rows[0]?.cnt ?? 0) === 0) {
+    await db.batch(
+      SEED_R1_CODES.map((item) => ({
+        sql: `INSERT OR IGNORE INTO voting_codes (code, round, label) VALUES (?, 1, ?)`,
+        args: [item.code, item.label],
+      })),
+      'write'
+    );
+    console.log(`[DB] Seeded ${SEED_R1_CODES.length} localhost test R1 codes into voting_codes.`);
   }
 }
 
@@ -155,10 +176,11 @@ export async function getSettings() {
   };
 }
 
-export async function getResultsData(requestedRound) {
+export async function getResultsData(requestedRound, { useTestCodes = false } = {}) {
   const settings = await getSettings();
   const round = requestedRound === 1 || requestedRound === 2 ? requestedRound : settings.active_round;
   const eligibilityCol = round === 1 ? 'in_round_1' : 'in_round_2';
+  const votesTable = useTestCodes ? 'test_votes' : 'votes';
 
   const [candRes, codeRes] = await Promise.all([
     db.execute({
@@ -179,23 +201,30 @@ export async function getResultsData(requestedRound) {
           c.in_round_2,
           COUNT(v.id) AS vote_count
         FROM candidates c
-        LEFT JOIN votes v ON v.candidate_id = c.id AND v.round = ?
+        LEFT JOIN ${votesTable} v ON v.candidate_id = c.id AND v.round = ?
         WHERE c.${eligibilityCol} = 1
         GROUP BY c.id
         ORDER BY vote_count DESC, c.ballot_number ASC
       `,
       args: [round],
     }),
-    db.execute({
-      sql: `
-        SELECT
-          COUNT(*) AS total_codes,
-          SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used_codes
-        FROM voting_codes
-        WHERE round = ?
-      `,
-      args: [round],
-    }),
+    round === 1 && !useTestCodes
+      ? db.execute(`
+          SELECT
+            COUNT(*) AS total_codes,
+            SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used_codes
+          FROM official_codes
+        `)
+      : db.execute({
+          sql: `
+            SELECT
+              COUNT(*) AS total_codes,
+              SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used_codes
+            FROM voting_codes
+            WHERE round = ?
+          `,
+          args: [round],
+        }),
   ]);
 
   const rawCandidates = candRes.rows.map((r) => ({

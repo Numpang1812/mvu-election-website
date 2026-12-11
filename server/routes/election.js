@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { db, getSettings, getResultsData } from '../db.js';
+import { isLocalhostRequest } from '../envMode.js';
 import { registerSseClient, broadcastUpdate } from '../sse.js';
 
 const router = Router();
@@ -16,7 +17,9 @@ function normalizeCode(raw) {
 router.get('/election', async (req, res) => {
   try {
     const settings = await getSettings();
+    const useTestCodes = isLocalhostRequest(req);
     const eligibilityCol = settings.active_round === 1 ? 'in_round_1' : 'in_round_2';
+    const votesTable = useTestCodes ? 'test_votes' : 'votes';
 
     const [candRes, countRes] = await Promise.all([
       db.execute(
@@ -27,13 +30,14 @@ router.get('/election', async (req, res) => {
          ORDER BY ballot_number ASC`
       ),
       db.execute({
-        sql: `SELECT COUNT(*) AS votes_cast FROM votes WHERE round = ?`,
+        sql: `SELECT COUNT(*) AS votes_cast FROM ${votesTable} WHERE round = ?`,
         args: [settings.active_round],
       }),
     ]);
 
     res.json({
       settings,
+      is_test_mode: useTestCodes,
       votes_cast: Number(countRes.rows[0]?.votes_cast ?? 0),
       candidates: candRes.rows.map((r) => ({
         id: Number(r.id),
@@ -71,24 +75,70 @@ router.post('/verify-code', async (req, res) => {
       return res.json({ valid: false, reason: 'ELECTION_CLOSED', round: settings.active_round });
     }
 
+    const useTestCodes = isLocalhostRequest(req);
+
+    if (settings.active_round === 1) {
+      const codeRes = useTestCodes
+        ? await db.execute({
+            sql: 'SELECT id, is_used, used_at FROM voting_codes WHERE code = ? AND round = 1',
+            args: [code],
+          })
+        : await db.execute({
+            sql: 'SELECT id, is_used FROM official_codes WHERE code = ?',
+            args: [code],
+          });
+      const row = codeRes.rows[0];
+      if (!row) {
+        const r2Check = await db.execute({
+          sql: 'SELECT id FROM voting_codes WHERE code = ? AND round = 2',
+          args: [code],
+        });
+        if (r2Check.rows[0]) {
+          return res.json({
+            valid: false,
+            reason: 'CODE_WRONG_ROUND',
+            code_round: 2,
+            active_round: 1,
+          });
+        }
+        return res.json({ valid: false, reason: 'CODE_INVALID' });
+      }
+      if (Number(row.is_used) === 1) {
+        return res.json({
+          valid: false,
+          reason: 'CODE_ALREADY_USED',
+          used_at: row.used_at ? String(row.used_at) : null,
+        });
+      }
+      return res.json({ valid: true, round: 1 });
+    }
+
+    // Round 2 codes live in voting_codes (round = 2)
     const codeRes = await db.execute({
-      sql: 'SELECT round, is_used, used_at FROM voting_codes WHERE code = ?',
+      sql: 'SELECT round, is_used, used_at FROM voting_codes WHERE code = ? AND round = 2',
       args: [code],
     });
 
     const row = codeRes.rows[0];
     if (!row) {
+      const r1Check = useTestCodes
+        ? await db.execute({
+            sql: 'SELECT id FROM voting_codes WHERE code = ? AND round = 1',
+            args: [code],
+          })
+        : await db.execute({
+            sql: 'SELECT id FROM official_codes WHERE code = ?',
+            args: [code],
+          });
+      if (r1Check.rows[0]) {
+        return res.json({
+          valid: false,
+          reason: 'CODE_WRONG_ROUND',
+          code_round: 1,
+          active_round: 2,
+        });
+      }
       return res.json({ valid: false, reason: 'CODE_INVALID' });
-    }
-
-    const codeRound = Number(row.round);
-    if (codeRound !== settings.active_round) {
-      return res.json({
-        valid: false,
-        reason: 'CODE_WRONG_ROUND',
-        code_round: codeRound,
-        active_round: settings.active_round,
-      });
     }
 
     if (Number(row.is_used) === 1) {
@@ -101,7 +151,7 @@ router.post('/verify-code', async (req, res) => {
 
     return res.json({
       valid: true,
-      round: settings.active_round,
+      round: 2,
     });
   } catch (err) {
     console.error('[API] POST /verify-code error:', err);
@@ -148,39 +198,86 @@ router.post('/vote', async (req, res) => {
     const receiptHash = `MVU-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     const votedAt = new Date().toISOString();
 
+    const useTestCodes = isLocalhostRequest(req);
     const tx = await db.transaction('write');
     try {
-      const updateRes = await tx.execute({
-        sql: `UPDATE voting_codes
-              SET is_used = 1, used_at = ?
-              WHERE code = ? AND round = ? AND is_used = 0`,
-        args: [votedAt, code, round],
-      });
+      const updateRes =
+        round === 1 && !useTestCodes
+          ? await tx.execute({
+              sql: `UPDATE official_codes
+                    SET is_used = 1
+                    WHERE code = ? AND is_used = 0`,
+              args: [code],
+            })
+          : await tx.execute({
+              sql: `UPDATE voting_codes
+                    SET is_used = 1, used_at = ?
+                    WHERE code = ? AND round = ? AND is_used = 0`,
+              args: [votedAt, code, round],
+            });
 
       if (updateRes.rowsAffected !== 1) {
-        const checkRes = await tx.execute({
-          sql: 'SELECT round, is_used FROM voting_codes WHERE code = ?',
-          args: [code],
-        });
-        await tx.rollback();
-
-        const found = checkRes.rows[0];
-        if (!found) {
+        if (round === 1) {
+          const r1Found = useTestCodes
+            ? await tx.execute({
+                sql: 'SELECT is_used FROM voting_codes WHERE code = ? AND round = 1',
+                args: [code],
+              })
+            : await tx.execute({
+                sql: 'SELECT is_used FROM official_codes WHERE code = ?',
+                args: [code],
+              });
+          if (r1Found.rows[0]) {
+            await tx.rollback();
+            return res.status(409).json({ error: 'CODE_ALREADY_USED' });
+          }
+          const r2Found = await tx.execute({
+            sql: 'SELECT id FROM voting_codes WHERE code = ? AND round = 2',
+            args: [code],
+          });
+          await tx.rollback();
+          if (r2Found.rows[0]) {
+            return res.status(400).json({
+              error: 'CODE_WRONG_ROUND',
+              code_round: 2,
+              active_round: 1,
+            });
+          }
+          return res.status(400).json({ error: 'CODE_INVALID' });
+        } else {
+          const r2Found = await tx.execute({
+            sql: 'SELECT is_used FROM voting_codes WHERE code = ? AND round = 2',
+            args: [code],
+          });
+          if (r2Found.rows[0]) {
+            await tx.rollback();
+            return res.status(409).json({ error: 'CODE_ALREADY_USED' });
+          }
+          const r1Found = useTestCodes
+            ? await tx.execute({
+                sql: 'SELECT id FROM voting_codes WHERE code = ? AND round = 1',
+                args: [code],
+              })
+            : await tx.execute({
+                sql: 'SELECT id FROM official_codes WHERE code = ?',
+                args: [code],
+              });
+          await tx.rollback();
+          if (r1Found.rows[0]) {
+            return res.status(400).json({
+              error: 'CODE_WRONG_ROUND',
+              code_round: 1,
+              active_round: 2,
+            });
+          }
           return res.status(400).json({ error: 'CODE_INVALID' });
         }
-        if (Number(found.round) !== round) {
-          return res.status(400).json({
-            error: 'CODE_WRONG_ROUND',
-            code_round: Number(found.round),
-            active_round: round,
-          });
-        }
-        return res.status(409).json({ error: 'CODE_ALREADY_USED' });
       }
 
-      // Decoupled anonymous vote record (does not store voter code)
+      // Decoupled anonymous vote record (localhost writes to test_votes; prod writes to votes)
+      const votesTable = useTestCodes ? 'test_votes' : 'votes';
       await tx.execute({
-        sql: `INSERT INTO votes (round, candidate_id, receipt_hash, created_at)
+        sql: `INSERT INTO ${votesTable} (round, candidate_id, receipt_hash, created_at)
               VALUES (?, ?, ?, ?)`,
         args: [round, candidateId, receiptHash, votedAt],
       });
@@ -220,8 +317,11 @@ router.post('/vote', async (req, res) => {
 // Live results snapshot
 router.get('/results', async (req, res) => {
   try {
+    const useTestCodes = isLocalhostRequest(req);
     const qRound = req.query.round ? Number(req.query.round) : undefined;
-    const data = await getResultsData(qRound === 1 || qRound === 2 ? qRound : undefined);
+    const data = await getResultsData(qRound === 1 || qRound === 2 ? qRound : undefined, {
+      useTestCodes,
+    });
     res.json(data);
   } catch (err) {
     console.error('[API] GET /results error:', err);
@@ -231,6 +331,7 @@ router.get('/results', async (req, res) => {
 
 // Real-time Server-Sent Events stream for venue projector & live clients
 router.get('/results/stream', async (req, res) => {
+  const useTestCodes = isLocalhostRequest(req);
   const qRound = req.query.round ? Number(req.query.round) : null;
   const requestedRound = qRound === 1 || qRound === 2 ? qRound : null;
 
@@ -239,10 +340,10 @@ router.get('/results/stream', async (req, res) => {
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
-  registerSseClient(res, requestedRound);
+  registerSseClient(res, requestedRound, useTestCodes);
 
   try {
-    const initial = await getResultsData(requestedRound ?? undefined);
+    const initial = await getResultsData(requestedRound ?? undefined, { useTestCodes });
     res.write(`event: results\ndata: ${JSON.stringify(initial)}\n\n`);
   } catch (err) {
     console.error('[SSE] Initial snapshot error:', err);
