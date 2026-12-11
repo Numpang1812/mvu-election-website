@@ -151,6 +151,7 @@ export default function AdminPage() {
   const [generating, setGenerating] = useState(false);
   const [participant, setParticipant] = useState({ name: '', search_alias: '', organization: 'Unlisted' });
   const [addingParticipant, setAddingParticipant] = useState(false);
+  const [lastAddedParticipant, setLastAddedParticipant] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
 
   // Reset modal state
@@ -415,18 +416,21 @@ export default function AdminPage() {
   // Code actions
   const handleAddParticipant = async (event) => {
     event.preventDefault();
+    const addedName = participant.name.trim();
     setAddingParticipant(true);
     try {
-      const { code } = await adminRequest('/participants', passcode, {
+      const { code, attendee_number } = await adminRequest('/participants', passcode, {
         method: 'POST',
         body: JSON.stringify(participant),
       });
       setParticipant({ name: '', search_alias: '', organization: 'Unlisted' });
       setCodeFilter('all');
       setCodeBatch('');
-      setCodeSearch(code);
+      setCodeSearch('');
+      setSelectedCodeKeys(new Set());
+      setLastAddedParticipant({ code, attendee_number, name: addedName });
       await fetchAll();
-      showToast(a.participantAdded);
+      showToast(`${a.participantAdded} (${code})`);
     } catch {
       showToast(a.participantAddFailed, 'error');
     } finally {
@@ -1608,6 +1612,48 @@ export default function AdminPage() {
                         {a.participantAddButton}
                       </button>
                     </fieldset>
+                    {lastAddedParticipant && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-950">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Check className="h-4 w-4 text-emerald-600 shrink-0" />
+                          <span className="font-bold">
+                            #{num(lastAddedParticipant.attendee_number)} {lastAddedParticipant.name}
+                          </span>
+                          <code className="rounded bg-white px-2 py-0.5 font-latin font-bold tracking-wider text-blue-900 border border-emerald-200">
+                            {lastAddedParticipant.code}
+                          </code>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => copyText(lastAddedParticipant.code, 'added-code')}
+                            className="rounded-md bg-white px-2.5 py-1 font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 cursor-pointer"
+                          >
+                            {copiedId === 'added-code' ? a.copiedBtn : a.codeValueColumn}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyText(
+                                `${window.location.origin}/?code=${lastAddedParticipant.code}`,
+                                'added-link'
+                              )
+                            }
+                            className="rounded-md bg-blue-700 px-2.5 py-1 font-semibold text-white hover:bg-blue-800 cursor-pointer"
+                          >
+                            {copiedId === 'added-link' ? a.copiedBtn : a.copyLinkBtn}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLastAddedParticipant(null)}
+                            className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            aria-label={t.closeBtn}
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </form>
                 )}
 
@@ -1796,8 +1842,16 @@ export default function AdminPage() {
                       {filteredCodes.map((c) => {
                         const rowKey = `${c.round}-${c.id}`;
                         const isBusy = togglingCodeKey === rowKey;
+                        const isJustAdded = lastAddedParticipant?.code === c.code;
                         return (
-                          <tr key={rowKey} className="even:bg-slate-50/70 hover:bg-blue-50/60">
+                          <tr
+                            key={rowKey}
+                            className={
+                              isJustAdded
+                                ? 'bg-emerald-50/80 hover:bg-emerald-50'
+                                : 'even:bg-slate-50/70 hover:bg-blue-50/60'
+                            }
+                          >
                             <td className="py-3 pl-4">
                               <input type="checkbox" aria-label={`${a.selectCode} ${c.code}`}
                                 checked={!c.is_used && selectedCodeKeys.has(rowKey)} disabled={deletingCodes || c.is_used}
