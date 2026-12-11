@@ -22,6 +22,14 @@ import {
   Upload,
   Loader2,
   X,
+  Crown,
+  Play,
+  Lock,
+  Clock,
+  Ban,
+  RotateCcw,
+  Search,
+  ArrowUpDown,
 } from 'lucide-react';
 import { verifyAdminPasscode, adminRequest } from '../api/client';
 import { useLang } from '../context/LanguageContext';
@@ -109,17 +117,27 @@ export default function AdminPage() {
   const [settingsForm, setSettingsForm] = useState(null);
   const [savingSettings, setSavingSettings] = useState(false);
 
-  // Candidate modal state
+  // Candidate modal & sort state
   const [candModalOpen, setCandModalOpen] = useState(false);
   const [editingCand, setEditingCand] = useState(null);
   const [candForm, setCandForm] = useState(EMPTY_FORM);
   const [savingCand, setSavingCand] = useState(false);
+  const [candSortByVotes, setCandSortByVotes] = useState(false);
 
-  // Code generator state
+  // Round 2 manual selection & commencement state
+  const [selectedR2Ids, setSelectedR2Ids] = useState([]);
+  const r2SelectionTouchedRef = useRef(false);
+  const [r2GenerateCodes, setR2GenerateCodes] = useState(true);
+  const [r2OpenImmediately, setR2OpenImmediately] = useState(false);
+  const [advancingR2, setAdvancingR2] = useState(false);
+
+  // Code generator & status state
   const [codeRoundTab, setCodeRoundTab] = useState(1);
   const [codeFilter, setCodeFilter] = useState('all'); // all | unused | used
+  const [codeSearch, setCodeSearch] = useState('');
+  const [togglingCodeKey, setTogglingCodeKey] = useState(null);
   const [genCount, setGenCount] = useState(20);
-  const [genPrefix, setGenPrefix] = useState('MVU1');
+  const [genPrefix, setGenPrefix] = useState('');
   const [genLabel, setGenLabel] = useState('');
   const [generating, setGenerating] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
@@ -145,6 +163,17 @@ export default function AdminPage() {
         setOverview(ov);
         setSettingsForm(ov.settings);
         setCodes(cd.codes || []);
+        if (!r2SelectionTouchedRef.current) {
+          const existingR2 = (ov.candidates || []).filter((c) => c.in_round_2).map((c) => c.id);
+          if (existingR2.length > 0) {
+            setSelectedR2Ids(existingR2);
+          } else {
+            const qualifiedR1 = (ov.round1?.candidates || [])
+              .filter((c) => c.qualified)
+              .map((c) => c.id);
+            setSelectedR2Ids(qualifiedR1);
+          }
+        }
       } catch (err) {
         if (err.status === 401) {
           sessionStorage.removeItem('mvuac_admin_pass');
@@ -215,23 +244,65 @@ export default function AdminPage() {
     }
   };
 
-  const handleAdvanceRound2 = async () => {
-    if (!window.confirm(a.promoteConfirm)) return;
+  const toggleSelectR2 = (id) => {
+    r2SelectionTouchedRef.current = true;
+    setSelectedR2Ids((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
 
+  const selectTopVotedR2 = () => {
+    r2SelectionTouchedRef.current = true;
+    const qualified = (overview?.round1?.candidates || [])
+      .filter((c) => c.qualified)
+      .map((c) => c.id);
+    setSelectedR2Ids(qualified);
+  };
+
+  const selectAllR2 = () => {
+    r2SelectionTouchedRef.current = true;
+    setSelectedR2Ids((overview?.round1?.candidates || []).map((c) => c.id));
+  };
+
+  const clearR2Selection = () => {
+    r2SelectionTouchedRef.current = true;
+    setSelectedR2Ids([]);
+  };
+
+  const handleAdvanceRound2 = async () => {
+    if (selectedR2Ids.length === 0) {
+      showToast(a.toastNoSelectedR2, 'error');
+      return;
+    }
+    const msg = `${a.commenceR2ConfirmPrefix} ${num(selectedR2Ids.length)} ${a.commenceR2ConfirmSuffix}`;
+    if (!window.confirm(msg)) return;
+
+    setAdvancingR2(true);
     try {
       const res = await adminRequest('/advance-round-2', passcode, {
         method: 'POST',
-        body: JSON.stringify({ generate_codes: true, open_immediately: false }),
+        body: JSON.stringify({
+          candidate_ids: selectedR2Ids,
+          generate_codes: r2GenerateCodes,
+          open_immediately: r2OpenImmediately,
+        }),
       });
+      r2SelectionTouchedRef.current = false;
       await fetchAll();
       setCodeRoundTab(2);
       setGenPrefix('MVU2');
       showToast(`${a.toastPromotedPrefix} ${num(res.promoted_count)} ${a.toastPromotedSuffix}`);
     } catch (err) {
       showToast(
-        err.code === 'NO_ROUND1_WINNERS' ? a.toastNoR1Winners : a.toastAdvanceFail,
+        err.code === 'NO_CANDIDATES_SELECTED'
+          ? a.toastNoSelectedR2
+          : err.code === 'NO_ROUND1_WINNERS'
+          ? a.toastNoR1Winners
+          : a.toastAdvanceFail,
         'error'
       );
+    } finally {
+      setAdvancingR2(false);
     }
   };
 
@@ -353,28 +424,55 @@ export default function AdminPage() {
     }
   };
 
-  const handleDeleteCode = async (id) => {
+  const handleToggleCodeUsed = async (codeObj, nextIsUsed) => {
+    const key = `${codeObj.round}-${codeObj.id}`;
+    setTogglingCodeKey(key);
     try {
-      await adminRequest(`/codes/${id}`, passcode, { method: 'DELETE' });
+      await adminRequest(`/codes/${codeObj.id}`, passcode, {
+        method: 'PATCH',
+        body: JSON.stringify({ round: codeObj.round, is_used: nextIsUsed }),
+      });
+      await fetchAll();
+      showToast(nextIsUsed ? a.toastCodeRevoked : a.toastCodeReenabled);
+    } catch {
+      showToast(a.toastCodeToggleFail, 'error');
+    } finally {
+      setTogglingCodeKey(null);
+    }
+  };
+
+  const handleDeleteCode = async (id, round) => {
+    try {
+      await adminRequest(`/codes/${id}?round=${round}`, passcode, { method: 'DELETE' });
       await fetchAll();
     } catch {
       showToast(a.toastDelUsedCodeFail, 'error');
     }
   };
 
-  const filteredCodes = useMemo(() => {
-    return codes.filter((c) => {
-      if (c.round !== codeRoundTab) return false;
-      if (codeFilter === 'unused' && c.is_used) return false;
-      if (codeFilter === 'used' && !c.is_used) return false;
-      return true;
-    });
-  }, [codes, codeRoundTab, codeFilter]);
-
-  const unusedCodesCurrentRound = useMemo(
-    () => codes.filter((c) => c.round === codeRoundTab && !c.is_used),
+  const codesInCurrentRound = useMemo(
+    () => codes.filter((c) => c.round === codeRoundTab),
     [codes, codeRoundTab]
   );
+
+  const filteredCodes = useMemo(() => {
+    const q = codeSearch.trim().toUpperCase();
+    return codesInCurrentRound.filter((c) => {
+      if (codeFilter === 'unused' && c.is_used) return false;
+      if (codeFilter === 'used' && !c.is_used) return false;
+      if (q && !c.code.toUpperCase().includes(q) && !c.label.toUpperCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [codesInCurrentRound, codeFilter, codeSearch]);
+
+  const unusedCodesCurrentRound = useMemo(
+    () => codesInCurrentRound.filter((c) => !c.is_used),
+    [codesInCurrentRound]
+  );
+
+  const usedCodesCurrentRoundCount = codesInCurrentRound.length - unusedCodesCurrentRound.length;
 
   const copyText = async (text, idKey) => {
     try {
@@ -520,7 +618,14 @@ export default function AdminPage() {
   }
 
   const s = overview?.settings;
-  const r1Qualified = overview?.round1?.candidates?.filter((c) => c.qualified) || [];
+  const r1CandidatesRanked = overview?.round1?.candidates || [];
+  const topR1Votes = r1CandidatesRanked.reduce((max, c) => Math.max(max, c.votes), 0);
+  const r2CandidateCount = (overview?.candidates || []).filter((c) => c.in_round_2).length;
+  const displayedCandidates = candSortByVotes
+    ? [...(overview?.candidates || [])].sort(
+        (x, y) => y.r1_votes - x.r1_votes || x.ballot_number - y.ballot_number
+      )
+    : overview?.candidates || [];
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
@@ -540,9 +645,26 @@ export default function AdminPage() {
                   <Shield className="w-4 h-4 text-amber-300" />
                   <h1 className="text-base sm:text-lg font-bold">{a.headerTitle}</h1>
                 </div>
-                <div className="flex items-center gap-2 text-xs text-blue-200">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-blue-200">
                   <Database className="w-3 h-3" />
                   <span>{overview?.db_mode === 'turso' ? a.dbTurso : a.dbLocal}</span>
+                  {overview?.code_mode && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        overview.code_mode === 'test'
+                          ? 'bg-amber-400/20 text-amber-200 border border-amber-300/40'
+                          : 'bg-emerald-400/20 text-emerald-200 border border-emerald-300/40'
+                      }`}
+                    >
+                      {overview.code_mode === 'test'
+                        ? lang === 'km'
+                          ? 'កូដសាកល្បង (localhost)'
+                          : 'Test Codes (localhost)'
+                        : lang === 'km'
+                        ? 'កូដផ្លូវការ (official_codes)'
+                        : 'Official Codes (prod)'}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -653,273 +775,482 @@ export default function AdminPage() {
         <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
           {/* TAB 1: ROUND & CONTROLS */}
           {tab === 'control' && s && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Live Switchboard */}
-              <div className="lg:col-span-2 space-y-6">
-                <section className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
-                  <h2 className="text-base font-bold text-slate-900">{a.switchboardTitle}</h2>
-
-                  {/* Status selector */}
+            <div className="space-y-6">
+              {/* Round Open / Close Lifecycle Controls */}
+              <section className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <p className={`text-xs font-semibold text-slate-500 mb-2 ${labelTrackingCls}`}>
-                      {a.ballotStatusLabel}
+                    <h2 className="text-base font-bold text-slate-900">{a.lifecycleTitle}</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {a.round1Title}: <strong>{num(overview.round1.total_votes)}</strong>{' '}
+                      {t.votesUnit} ({num(overview.code_stats[1].used)}/
+                      {num(overview.code_stats[1].total)} {a.usedSuffix}) • {a.round2Title}:{' '}
+                      <strong>{num(overview.round2.total_votes)}</strong> {t.votesUnit} (
+                      {num(overview.code_stats[2].used)}/{num(overview.code_stats[2].total)}{' '}
+                      {a.usedSuffix})
                     </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      {[
-                        {
-                          val: 'waiting',
-                          label: a.statusWaitingTitle,
-                          desc: a.statusWaitingDesc,
-                          activeCls: 'border-amber-500 bg-amber-50 text-amber-950',
-                        },
-                        {
-                          val: 'open',
-                          label: a.statusOpenTitle,
-                          desc: a.statusOpenDesc,
-                          activeCls: 'border-emerald-600 bg-emerald-50 text-emerald-950',
-                        },
-                        {
-                          val: 'closed',
-                          label: a.statusClosedTitle,
-                          desc: a.statusClosedDesc,
-                          activeCls: 'border-rose-600 bg-rose-50 text-rose-950',
-                        },
-                      ].map((opt) => (
-                        <button
-                          key={opt.val}
-                          type="button"
-                          disabled={savingSettings}
-                          onClick={() => updateSettingsQuick({ status: opt.val })}
-                          className={`p-3.5 rounded-xl border-2 text-left transition-colors cursor-pointer ${
-                            s.status === opt.val
-                              ? opt.activeCls
-                              : 'border-slate-200 hover:border-slate-300 bg-white'
-                          }`}
-                        >
-                          <p className="font-bold text-sm">{opt.label}</p>
-                          <p className="text-xs text-slate-500 mt-0.5">{opt.desc}</p>
-                        </button>
-                      ))}
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                      s.status === 'open'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                        : s.status === 'waiting'
+                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                        : 'bg-rose-50 text-rose-800 border-rose-300'
+                    }`}
+                  >
+                    {s.active_round === 1 ? t.round1Tab : t.round2Tab} •{' '}
+                    {s.status === 'open'
+                      ? a.statusOpenTitle
+                      : s.status === 'waiting'
+                      ? a.statusWaitingTitle
+                      : a.statusClosedTitle}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  {/* Open Round 1 */}
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={() => updateSettingsQuick({ active_round: 1, status: 'open' })}
+                    className={`p-3.5 rounded-xl border-2 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                      s.active_round === 1 && s.status === 'open'
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-950 shadow-xs'
+                        : 'border-slate-200 hover:border-emerald-400 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Play className="w-4 h-4 text-emerald-600 shrink-0" />
+                      {s.active_round === 1 && s.status === 'open' && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                          {a.activeNowBadge}
+                        </span>
+                      )}
                     </div>
+                    <p className="mt-2 font-bold text-sm">{a.openR1Btn}</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">{a.statusOpenDesc}</p>
+                  </button>
+
+                  {/* Close Round 1 */}
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={() => updateSettingsQuick({ active_round: 1, status: 'closed' })}
+                    className={`p-3.5 rounded-xl border-2 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                      s.active_round === 1 && s.status === 'closed'
+                        ? 'border-rose-600 bg-rose-50 text-rose-950 shadow-xs'
+                        : 'border-slate-200 hover:border-rose-400 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Lock className="w-4 h-4 text-rose-600 shrink-0" />
+                      {s.active_round === 1 && s.status === 'closed' && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
+                          {a.activeNowBadge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-2 font-bold text-sm">{a.closeR1Btn}</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">{a.statusClosedDesc}</p>
+                  </button>
+
+                  {/* Open Round 2 */}
+                  <button
+                    type="button"
+                    disabled={savingSettings || r2CandidateCount === 0}
+                    onClick={() => updateSettingsQuick({ active_round: 2, status: 'open' })}
+                    className={`p-3.5 rounded-xl border-2 text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      s.active_round === 2 && s.status === 'open'
+                        ? 'border-amber-500 bg-amber-50 text-amber-950 shadow-xs'
+                        : 'border-slate-200 hover:border-amber-400 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Play className="w-4 h-4 text-amber-600 shrink-0" />
+                      {s.active_round === 2 && s.status === 'open' && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-bold">
+                          {a.activeNowBadge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-2 font-bold text-sm">{a.openR2Btn}</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {r2CandidateCount === 0
+                        ? a.r2NeedCandidatesHint
+                        : `${num(r2CandidateCount)} ${t.peopleUnit}`}
+                    </p>
+                  </button>
+
+                  {/* Close Round 2 */}
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={() => updateSettingsQuick({ active_round: 2, status: 'closed' })}
+                    className={`p-3.5 rounded-xl border-2 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                      s.active_round === 2 && s.status === 'closed'
+                        ? 'border-rose-600 bg-rose-50 text-rose-950 shadow-xs'
+                        : 'border-slate-200 hover:border-rose-400 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Lock className="w-4 h-4 text-rose-600 shrink-0" />
+                      {s.active_round === 2 && s.status === 'closed' && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
+                          {a.activeNowBadge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-2 font-bold text-sm">{a.closeR2Btn}</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">{a.statusClosedDesc}</p>
+                  </button>
+
+                  {/* Hold / Waiting */}
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={() => updateSettingsQuick({ status: 'waiting' })}
+                    className={`p-3.5 rounded-xl border-2 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                      s.status === 'waiting'
+                        ? 'border-blue-600 bg-blue-50 text-blue-950 shadow-xs'
+                        : 'border-slate-200 hover:border-blue-400 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Clock className="w-4 h-4 text-blue-600 shrink-0" />
+                      {s.status === 'waiting' && (
+                        <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">
+                          {a.activeNowBadge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-2 font-bold text-sm">{a.holdWaitingBtn}</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">{a.statusWaitingDesc}</p>
+                  </button>
+                </div>
+              </section>
+
+              {/* Commence Round 2: Direct Standing Candidate Selector Table (Ranked by Votes) */}
+              <section className="bg-white rounded-2xl border-2 border-amber-300 shadow-xs overflow-hidden">
+                <div className="p-5 sm:p-6 border-b border-amber-200/80 bg-amber-50/40 flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-amber-950">
+                      <ArrowRightCircle className="w-5 h-5 text-amber-600 shrink-0" />
+                      <h2 className="text-base font-bold">{a.commenceR2Title}</h2>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">{a.commenceR2Subtitle}</p>
                   </div>
 
-                  {/* Round selector */}
-                  <div>
-                    <p className={`text-xs font-semibold text-slate-500 mb-2 ${labelTrackingCls}`}>
-                      {a.activeRoundLabel}
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        disabled={savingSettings}
-                        onClick={() => updateSettingsQuick({ active_round: 1 })}
-                        className={`p-4 rounded-xl border-2 text-left transition-colors cursor-pointer ${
-                          s.active_round === 1
-                            ? 'border-blue-700 bg-blue-50 text-blue-950'
-                            : 'border-slate-200 hover:border-slate-300 bg-white'
-                        }`}
-                      >
-                        <p className="font-bold text-sm">{a.round1Title}</p>
-                        <p className="text-xs text-slate-600 mt-1">
-                          {a.votesCastLabel}{' '}
-                          <strong>{num(overview.round1.total_votes)}</strong> •{' '}
-                          {a.codesUsedLabel}{' '}
-                          {num(overview.code_stats[1].used)}/{num(overview.code_stats[1].total)}
-                        </p>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={savingSettings}
-                        onClick={() => updateSettingsQuick({ active_round: 2 })}
-                        className={`p-4 rounded-xl border-2 text-left transition-colors cursor-pointer ${
-                          s.active_round === 2
-                            ? 'border-amber-500 bg-amber-50 text-amber-950'
-                            : 'border-slate-200 hover:border-slate-300 bg-white'
-                        }`}
-                      >
-                        <p className="font-bold text-sm">{a.round2Title}</p>
-                        <p className="text-xs text-slate-600 mt-1">
-                          {a.votesCastLabel}{' '}
-                          <strong>{num(overview.round2.total_votes)}</strong> •{' '}
-                          {a.codesUsedLabel}{' '}
-                          {num(overview.code_stats[2].used)}/{num(overview.code_stats[2].total)}
-                        </p>
-                      </button>
-                    </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={selectTopVotedR2}
+                      className="px-3 py-1.5 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-semibold cursor-pointer"
+                    >
+                      {a.selectTopVotedBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={selectAllR2}
+                      className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold cursor-pointer"
+                    >
+                      {a.selectAllBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearR2Selection}
+                      className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-600 text-xs font-semibold cursor-pointer"
+                    >
+                      {a.clearSelectionBtn}
+                    </button>
+                    <span className="px-2.5 py-1.5 rounded-lg bg-blue-900 text-amber-200 text-xs font-bold tabular-nums">
+                      {a.selectedCountLabel}: {num(selectedR2Ids.length)}
+                    </span>
                   </div>
-                </section>
+                </div>
 
-                {/* Event Metadata Editor */}
-                {settingsForm && (
-                  <section className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6">
-                    <h2 className="text-base font-bold text-slate-900 mb-4">
-                      {a.eventDetailsTitle}
-                    </h2>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          {a.titleKmLabel}
-                        </label>
-                        <input
-                          type="text"
-                          value={settingsForm.title_km}
-                          onChange={(e) =>
-                            setSettingsForm((f) => ({ ...f, title_km: e.target.value }))
-                          }
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          {a.titleEnLabel}
-                        </label>
-                        <input
-                          type="text"
-                          value={settingsForm.title_en}
-                          onChange={(e) =>
-                            setSettingsForm((f) => ({ ...f, title_en: e.target.value }))
-                          }
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          {a.dateKmLabel}
-                        </label>
-                        <input
-                          type="text"
-                          value={settingsForm.event_date_km}
-                          onChange={(e) =>
-                            setSettingsForm((f) => ({ ...f, event_date_km: e.target.value }))
-                          }
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          {a.dateEnLabel}
-                        </label>
-                        <input
-                          type="text"
-                          value={settingsForm.event_date_en}
-                          onChange={(e) =>
-                            setSettingsForm((f) => ({ ...f, event_date_en: e.target.value }))
-                          }
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          {a.venueKmLabel}
-                        </label>
-                        <input
-                          type="text"
-                          value={settingsForm.venue_km}
-                          onChange={(e) =>
-                            setSettingsForm((f) => ({ ...f, venue_km: e.target.value }))
-                          }
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          {a.venueEnLabel}
-                        </label>
-                        <input
-                          type="text"
-                          value={settingsForm.venue_en}
-                          onChange={(e) =>
-                            setSettingsForm((f) => ({ ...f, venue_en: e.target.value }))
-                          }
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          {a.seatsCountLabel}
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={50}
-                          value={settingsForm.seats_count}
-                          onChange={(e) =>
-                            setSettingsForm((f) => ({ ...f, seats_count: Number(e.target.value) }))
-                          }
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                        />
-                      </div>
-                    </div>
-                    <div className="mt-4 flex justify-end">
-                      <button
-                        type="button"
-                        disabled={savingSettings}
-                        onClick={() => updateSettingsQuick(settingsForm)}
-                        className="px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold cursor-pointer"
-                      >
-                        {a.saveDetailsBtn}
-                      </button>
-                    </div>
-                  </section>
+                {overview.round1.ties?.round1_cutoff && (
+                  <div className="mx-5 mt-4 p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      {a.tieCutoffWarn}
+                      {num(s.seats_count)}! {a.tieCutoffHint}
+                    </span>
+                  </div>
                 )}
-              </div>
 
-              {/* Round 1 -> Round 2 Transition Card */}
-              <div className="space-y-6">
-                <section className="bg-white rounded-2xl border-2 border-amber-300 shadow-xs p-5 space-y-4">
-                  <div className="flex items-center gap-2 text-amber-900">
-                    <ArrowRightCircle className="w-5 h-5 text-amber-600" />
-                    <h2 className="text-base font-bold">{a.advanceTitle}</h2>
-                  </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    {a.advanceDescBefore} <strong>{num(s.seats_count)}</strong> {a.advanceDescMid}
-                  </p>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead
+                      className={`bg-slate-50 text-xs text-slate-500 border-b border-slate-200 ${labelTrackingCls}`}
+                    >
+                      <tr>
+                        <th className="px-4 py-3 w-12 text-center">{a.colR2}</th>
+                        <th className="px-3 py-3 w-14">{a.colRank}</th>
+                        <th className="px-4 py-3">{a.colCandidate}</th>
+                        <th className="px-4 py-3 text-right">{a.colVotesOnly} (R1)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {r1CandidatesRanked.map((c, idx) => {
+                        const isSelected = selectedR2Ids.includes(c.id);
+                        const isLeader = topR1Votes > 0 && c.votes === topR1Votes;
+                        const barPct =
+                          topR1Votes > 0 && c.votes > 0
+                            ? Math.max(6, Math.round((c.votes / topR1Votes) * 100))
+                            : 0;
 
-                  {overview.round1.ties?.round1_cutoff && (
-                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      <span>
-                        {a.tieCutoffWarn}
-                        {num(s.seats_count)}! {a.tieCutoffHint}
-                      </span>
-                    </div>
-                  )}
+                        return (
+                          <tr
+                            key={c.id}
+                            onClick={() => toggleSelectR2(c.id)}
+                            className={`transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-amber-50/70 hover:bg-amber-50'
+                                : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <td
+                              className="px-4 py-3 text-center"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleSelectR2(c.id)}
+                                className="w-4 h-4 accent-amber-500 cursor-pointer"
+                                aria-label={`Select ${c.name_en} for Round 2`}
+                              />
+                            </td>
+                            <td className="px-3 py-3">
+                              <span
+                                className={`inline-flex items-center justify-center w-7 h-7 rounded-lg text-xs font-extrabold tabular-nums ${
+                                  isLeader
+                                    ? 'bg-amber-400 text-slate-950 shadow-xs'
+                                    : c.votes > 0
+                                    ? 'bg-blue-100 text-blue-900'
+                                    : 'bg-slate-100 text-slate-500'
+                                }`}
+                              >
+                                {num(idx + 1)}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-3">
+                                <CandidateAvatar
+                                  photoUrl={c.photo_url}
+                                  nameKm={c.name_km}
+                                  nameEn={c.name_en}
+                                  ballotNumber={c.ballot_number}
+                                  size="sm"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-latin text-xs font-bold text-blue-800">
+                                      #{lang === 'km' ? num(c.ballot_number) : String(c.ballot_number).padStart(2, '0')}
+                                    </span>
+                                    <span className="font-bold text-slate-900">
+                                      {lang === 'km' ? c.name_km : c.name_en}
+                                    </span>
+                                    {isLeader && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[11px] font-extrabold">
+                                        <Crown className="w-3 h-3" />
+                                        {a.mostVotesBadge}
+                                      </span>
+                                    )}
+                                    {c.in_round_2 && (
+                                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                        R2 ✓
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-slate-500 truncate">
+                                    {lang === 'km' ? c.name_en : c.name_km}
+                                    {(lang === 'km' ? c.generation_km : c.generation_en)
+                                      ? ` • ${lang === 'km' ? c.generation_km : c.generation_en}`
+                                      : ''}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-right w-48">
+                              <div className="flex items-baseline justify-end gap-2">
+                                <span className="text-base font-extrabold text-blue-900 tabular-nums">
+                                  {num(c.votes)}
+                                </span>
+                                <span className="text-xs text-slate-500 tabular-nums w-11">
+                                  {c.percentage}%
+                                </span>
+                              </div>
+                              <div className="mt-1 h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${
+                                    isLeader ? 'bg-amber-500' : 'bg-blue-600'
+                                  }`}
+                                  style={{ width: `${barPct}%` }}
+                                />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
 
-                  <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 max-h-56 overflow-y-auto space-y-1.5">
-                    <p className={`text-[11px] font-bold text-slate-500 ${labelTrackingCls}`}>
-                      {a.qualifiedHeader} ({num(r1Qualified.length)}/{num(s.seats_count)})
-                    </p>
-                    {r1Qualified.length === 0 ? (
-                      <p className="text-xs text-slate-400 py-2">{a.noR1VotesYet}</p>
-                    ) : (
-                      r1Qualified.map((w, i) => (
-                        <div key={w.id} className="flex items-center justify-between text-xs py-1">
-                          <span className="font-medium text-slate-800 truncate">
-                            {num(i + 1)}. #{num(w.ballot_number)}{' '}
-                            {lang === 'km' ? w.name_km : w.name_en}
-                          </span>
-                          <span className="font-bold text-blue-800 tabular-nums shrink-0 ml-2">
-                            {num(w.votes)} {a.votesShort}
-                          </span>
-                        </div>
-                      ))
-                    )}
+                <div className="p-5 border-t border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+                  <div className="space-y-2 text-xs text-slate-700">
+                    <label className="flex items-center gap-2 font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={r2GenerateCodes}
+                        onChange={(e) => setR2GenerateCodes(e.target.checked)}
+                        className="w-4 h-4 accent-blue-700"
+                      />
+                      <span>{a.optGenR2Codes}</span>
+                    </label>
+                    <label className="flex items-center gap-2 font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={r2OpenImmediately}
+                        onChange={(e) => setR2OpenImmediately(e.target.checked)}
+                        className="w-4 h-4 accent-amber-500"
+                      />
+                      <span>{a.optOpenR2Now}</span>
+                    </label>
                   </div>
 
                   <button
                     type="button"
-                    disabled={r1Qualified.length === 0}
+                    disabled={selectedR2Ids.length === 0 || advancingR2}
                     onClick={handleAdvanceRound2}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-sm shadow-sm transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-sm shadow-sm transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                   >
-                    <ArrowRightCircle className="w-4 h-4" />
+                    {advancingR2 ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ArrowRightCircle className="w-4 h-4" />
+                    )}
                     <span>
-                      {a.promoteBtnPrefix} {num(r1Qualified.length)} {a.promoteBtnSuffix}
+                      {a.commenceR2BtnPrefix} {num(selectedR2Ids.length)} {a.commenceR2BtnSuffix}
                     </span>
                   </button>
+                </div>
+              </section>
+
+              {/* Event Metadata Editor */}
+              {settingsForm && (
+                <section className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6">
+                  <h2 className="text-base font-bold text-slate-900 mb-4">
+                    {a.eventDetailsTitle}
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        {a.titleKmLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsForm.title_km}
+                        onChange={(e) =>
+                          setSettingsForm((f) => ({ ...f, title_km: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        {a.titleEnLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsForm.title_en}
+                        onChange={(e) =>
+                          setSettingsForm((f) => ({ ...f, title_en: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        {a.dateKmLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsForm.event_date_km}
+                        onChange={(e) =>
+                          setSettingsForm((f) => ({ ...f, event_date_km: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        {a.dateEnLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsForm.event_date_en}
+                        onChange={(e) =>
+                          setSettingsForm((f) => ({ ...f, event_date_en: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        {a.venueKmLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsForm.venue_km}
+                        onChange={(e) =>
+                          setSettingsForm((f) => ({ ...f, venue_km: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        {a.venueEnLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={settingsForm.venue_en}
+                        onChange={(e) =>
+                          setSettingsForm((f) => ({ ...f, venue_en: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        {a.seatsCountLabel}
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={settingsForm.seats_count}
+                        onChange={(e) =>
+                          setSettingsForm((f) => ({ ...f, seats_count: Number(e.target.value) }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                      />
+                    </div>
+                  </div>
+                  <div className="mt-4 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={savingSettings}
+                      onClick={() => updateSettingsQuick(settingsForm)}
+                      className="px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold cursor-pointer"
+                    >
+                      {a.saveDetailsBtn}
+                    </button>
+                  </div>
                 </section>
-              </div>
+              )}
             </div>
           )}
 
@@ -931,14 +1262,28 @@ export default function AdminPage() {
                   <h2 className="text-base font-bold text-slate-900">{a.manageCandidatesTitle}</h2>
                   <p className="text-xs text-slate-500 mt-0.5">{a.manageCandidatesDesc}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={openAddCandidate}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{a.addCandidateBtn}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCandSortByVotes((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold cursor-pointer transition-colors ${
+                      candSortByVotes
+                        ? 'bg-amber-50 border-amber-400 text-amber-950'
+                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <ArrowUpDown className="w-4 h-4" />
+                    <span>{candSortByVotes ? a.sortByNumberBtn : a.sortByVotesBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openAddCandidate}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{a.addCandidateBtn}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="overflow-x-auto">
@@ -957,30 +1302,45 @@ export default function AdminPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {overview.candidates.map((c) => (
-                      <tr key={c.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3 font-latin font-bold text-blue-900">
-                          #{lang === 'km' ? num(c.ballot_number) : String(c.ballot_number).padStart(2, '0')}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-3">
-                            <CandidateAvatar
-                              photoUrl={c.photo_url}
-                              nameKm={c.name_km}
-                              nameEn={c.name_en}
-                              ballotNumber={c.ballot_number}
-                              size="sm"
-                            />
-                            <div>
-                              <p className="font-bold text-slate-900">
-                                {lang === 'km' ? c.name_km : c.name_en}
-                              </p>
-                              <p className="text-xs text-slate-500">
-                                {lang === 'km' ? c.name_en : c.name_km}
-                              </p>
+                    {displayedCandidates.map((c) => {
+                      const isTopLeader = topR1Votes > 0 && c.r1_votes === topR1Votes;
+                      return (
+                        <tr
+                          key={c.id}
+                          className={
+                            isTopLeader ? 'bg-amber-50/45 hover:bg-amber-50/70' : 'hover:bg-slate-50/70'
+                          }
+                        >
+                          <td className="px-4 py-3 font-latin font-bold text-blue-900">
+                            #{lang === 'km' ? num(c.ballot_number) : String(c.ballot_number).padStart(2, '0')}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              <CandidateAvatar
+                                photoUrl={c.photo_url}
+                                nameKm={c.name_km}
+                                nameEn={c.name_en}
+                                ballotNumber={c.ballot_number}
+                                size="sm"
+                              />
+                              <div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="font-bold text-slate-900">
+                                    {lang === 'km' ? c.name_km : c.name_en}
+                                  </p>
+                                  {isTopLeader && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold">
+                                      <Crown className="w-3 h-3" />
+                                      {a.mostVotesBadge}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-500">
+                                  {lang === 'km' ? c.name_en : c.name_km}
+                                </p>
+                              </div>
                             </div>
-                          </div>
-                        </td>
+                          </td>
                         <td className="px-4 py-3 text-xs text-slate-600">
                           <p className="font-medium text-slate-800">
                             {(lang === 'km' ? c.generation_km : c.generation_en) || '—'}
@@ -1032,8 +1392,9 @@ export default function AdminPage() {
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </td>
-                      </tr>
-                    ))}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1053,7 +1414,7 @@ export default function AdminPage() {
                         type="button"
                         onClick={() => {
                           setCodeRoundTab(r);
-                          setGenPrefix(r === 1 ? 'MVU1' : 'MVU2');
+                          setGenPrefix(r === 1 ? '' : 'MVU2');
                         }}
                         className={`px-4 py-1.5 rounded-lg text-xs sm:text-sm font-bold cursor-pointer ${
                           codeRoundTab === r
@@ -1163,10 +1524,49 @@ export default function AdminPage() {
                 </form>
               </section>
 
+              {/* Code Status KPI Summary Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {[
+                  {
+                    id: 'all',
+                    label: a.statTotalCodes,
+                    count: codesInCurrentRound.length,
+                    cls: 'border-slate-200 bg-white text-slate-900',
+                    activeCls: 'border-slate-900 bg-slate-900 text-white',
+                  },
+                  {
+                    id: 'unused',
+                    label: a.statAvailableCodes,
+                    count: unusedCodesCurrentRound.length,
+                    cls: 'border-emerald-200 bg-emerald-50/60 text-emerald-950',
+                    activeCls: 'border-emerald-600 bg-emerald-600 text-white',
+                  },
+                  {
+                    id: 'used',
+                    label: a.statUsedCodes,
+                    count: usedCodesCurrentRoundCount,
+                    cls: 'border-rose-200 bg-rose-50/60 text-rose-950',
+                    activeCls: 'border-rose-600 bg-rose-600 text-white',
+                  },
+                ].map((card) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => setCodeFilter(card.id)}
+                    className={`rounded-2xl border-2 p-4 text-left transition-colors cursor-pointer ${
+                      codeFilter === card.id ? card.activeCls : card.cls
+                    }`}
+                  >
+                    <p className="text-xs font-semibold opacity-80">{card.label}</p>
+                    <p className="mt-1 text-2xl font-extrabold tabular-nums">{num(card.count)}</p>
+                  </button>
+                ))}
+              </div>
+
               {/* Code List */}
               <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
+                <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
                     {[
                       { id: 'all', label: a.filterAll },
                       { id: 'unused', label: a.filterUnused },
@@ -1186,64 +1586,111 @@ export default function AdminPage() {
                       </button>
                     ))}
                   </div>
-                  <span className="text-xs text-slate-500">
-                    {a.showingCodesPrefix} {num(filteredCodes.length)} {a.codesUnit}
-                  </span>
+
+                  <div className="flex items-center gap-3 flex-1 sm:flex-initial justify-end">
+                    <div className="relative w-full sm:w-56">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={codeSearch}
+                        onChange={(e) => setCodeSearch(e.target.value)}
+                        placeholder={a.codeSearchPlaceholder}
+                        className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs placeholder:font-khmer focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <span className="text-xs text-slate-500 whitespace-nowrap">
+                      {a.showingCodesPrefix} {num(filteredCodes.length)} {a.codesUnit}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-5 max-h-[540px] overflow-y-auto">
-                  {filteredCodes.map((c) => (
-                    <div
-                      key={c.id}
-                      className={`rounded-xl border p-3 flex items-center justify-between gap-2 ${
-                        c.is_used
-                          ? 'bg-slate-50 border-slate-200 opacity-70'
-                          : 'bg-white border-blue-200'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <p className="font-latin font-bold text-sm tracking-wider text-slate-900">
-                          {c.code}
-                        </p>
-                        <div className="flex items-center gap-2 mt-0.5 text-[11px]">
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-semibold ${
-                              c.is_used
-                                ? 'bg-slate-200 text-slate-600'
-                                : 'bg-emerald-100 text-emerald-800'
+                  {filteredCodes.map((c) => {
+                    const rowKey = `${c.round}-${c.id}`;
+                    const isBusy = togglingCodeKey === rowKey;
+                    return (
+                      <div
+                        key={rowKey}
+                        className={`rounded-xl border p-3 flex items-center justify-between gap-2 ${
+                          c.is_used
+                            ? 'bg-slate-50 border-slate-200'
+                            : 'bg-white border-blue-200'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p
+                            className={`font-latin font-bold text-sm tracking-wider ${
+                              c.is_used ? 'text-slate-500 line-through' : 'text-slate-900'
                             }`}
                           >
-                            {c.is_used ? a.statusUsed : a.statusReady}
-                          </span>
-                          {c.label && <span className="text-slate-500 truncate">{c.label}</span>}
+                            {c.code}
+                          </p>
+                          <div className="flex items-center gap-2 mt-0.5 text-[11px]">
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-semibold ${
+                                c.is_used
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              {c.is_used ? a.statusUsed : a.statusReady}
+                            </span>
+                            {c.label && <span className="text-slate-500 truncate">{c.label}</span>}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {!c.is_used ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  copyText(
+                                    `${window.location.origin}/?code=${c.code}`,
+                                    `link-${rowKey}`
+                                  )
+                                }
+                                className="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-blue-100 text-slate-700 hover:text-blue-900 cursor-pointer"
+                                title={a.copyLinkTitle}
+                              >
+                                {copiedId === `link-${rowKey}` ? a.copiedBtn : a.copyLinkBtn}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleToggleCodeUsed(c, true)}
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 cursor-pointer disabled:opacity-50"
+                                title={a.revokeCodeTitle}
+                              >
+                                <Ban className="w-3 h-3" />
+                                <span>{a.revokeCodeBtn}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCode(c.id, c.round)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                title={a.deleteCodeTitle}
+                                aria-label={a.deleteCodeTitle}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleToggleCodeUsed(c, false)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 cursor-pointer disabled:opacity-50"
+                              title={a.makeAvailableTitle}
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>{a.makeAvailableBtn}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            copyText(`${window.location.origin}/?code=${c.code}`, `link-${c.id}`)
-                          }
-                          className="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-blue-100 text-slate-700 hover:text-blue-900 cursor-pointer"
-                          title={a.copyLinkTitle}
-                        >
-                          {copiedId === `link-${c.id}` ? a.copiedBtn : a.copyLinkBtn}
-                        </button>
-                        {!c.is_used && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteCode(c.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                            title={a.deleteCodeTitle}
-                            aria-label={a.deleteCodeTitle}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {filteredCodes.length === 0 && (
                     <p className="col-span-full text-center py-8 text-sm text-slate-400">
                       {a.noCodesView}
@@ -1376,7 +1823,7 @@ export default function AdminPage() {
         <div className="grid grid-cols-3 gap-3">
           {unusedCodesCurrentRound.map((c) => (
             <div
-              key={c.id}
+              key={`${c.round}-${c.id}`}
               className="border border-dashed border-slate-500 rounded-lg p-3 text-center break-inside-avoid"
             >
               <p className="text-[11px] font-bold text-slate-700">
