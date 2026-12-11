@@ -2,11 +2,13 @@ import { useLang } from '../context/LanguageContext';
 
 const LOGOS = [
   { src: '/assets/logos/mfwpc.png', alt: 'Maharishi Foundation for World Peace Cambodia', h: 'h-12 sm:h-14' },
-  { src: '/assets/logos/ume.png', alt: 'University of Management and Economics', h: 'h-12 sm:h-14' },
-  { src: '/assets/logos/mvuac.png', alt: 'MVU Alumni Association of Cambodia', h: 'h-12 sm:h-14' },
   { src: '/assets/logos/sma.png', alt: 'SMA & Associates', h: 'h-9 sm:h-10' },
   { src: '/assets/logos/hlb.png', alt: 'HLB Cambodia', h: 'h-8 sm:h-9' },
   { src: '/assets/logos/apv.png', alt: 'APV Certified Public Accountants', h: 'h-11 sm:h-12' },
+  { src: '/assets/logos/bd.webp', alt: 'Big Dutchman', h: 'h-11 sm:h-12' },
+  { src: '/assets/logos/gowel.webp', alt: 'GOWEL', h: 'h-10 sm:h-11' },
+  { src: '/assets/logos/besafe.webp', alt: 'BESAFE Electrical Engineering', h: 'h-11 sm:h-12' },
+  { src: '/assets/logos/raly-cafe.webp', alt: 'Raly Café', h: 'h-12 sm:h-14' },
 ];
 
 export default function SponsorStrip({ dark = false }) {
