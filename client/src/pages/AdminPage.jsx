@@ -34,6 +34,7 @@ import {
 import { verifyAdminPasscode, adminRequest } from '../api/client';
 import { useLang } from '../context/LanguageContext';
 import CandidateAvatar from '../components/CandidateAvatar';
+import HeaderLogos from '../components/HeaderLogos';
 
 // Client-side square crop + JPEG compress (320x320) so photos persist directly inside Turso DB
 function compressImageFile(file, size = 320, quality = 0.82) {
@@ -712,13 +713,9 @@ export default function AdminPage() {
         {/* Top Admin Header */}
         <header className="bg-ceremonial-navy text-white shadow-md">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <img
-                src="/assets/logos/mvuac.png"
-                alt="MVUAC"
-                className="w-10 h-10 rounded-full bg-white p-0.5 ring-2 ring-amber-400/80"
-              />
-              <div>
+            <div className="flex min-w-0 items-center gap-3">
+              <HeaderLogos compact />
+              <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <Shield className="w-4 h-4 text-amber-300" />
                   <h1 className="text-base sm:text-lg font-bold">{a.headerTitle}</h1>

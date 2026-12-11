@@ -1,5 +1,6 @@
 import { BookOpen, Calendar, MapPin } from 'lucide-react';
 import { useLang } from '../context/LanguageContext';
+import HeaderLogos from './HeaderLogos';
 
 export default function TopBar({ settings, onOpenRules }) {
   const { lang, setLang, t } = useLang();
@@ -38,11 +39,7 @@ export default function TopBar({ settings, onOpenRules }) {
         {/* Top utility row: Org badge + Rules + Language switch */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <img
-              src="/assets/logos/mvuac.png"
-              alt="MVUAC Official Seal"
-              className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white p-0.5 shadow-md ring-2 ring-amber-300/70 shrink-0"
-            />
+            <HeaderLogos />
             <div className="min-w-0">
               <p className="text-[11px] sm:text-xs font-semibold tracking-wide text-amber-300 uppercase">
                 {t.orgShort}

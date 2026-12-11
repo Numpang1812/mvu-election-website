@@ -18,6 +18,7 @@ import {
 import { useLiveResults } from '../api/client';
 import { useLang } from '../context/LanguageContext';
 import CandidateAvatar from '../components/CandidateAvatar';
+import HeaderLogos from '../components/HeaderLogos';
 import SponsorStrip from '../components/SponsorStrip';
 
 export default function ResultsPage() {
@@ -70,11 +71,7 @@ export default function ResultsPage() {
       <header className="border-b border-white/10 bg-slate-950/50 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            <img
-              src="/assets/logos/mvuac.png"
-              alt="MVUAC Seal"
-              className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white p-0.5 ring-2 ring-amber-400/80 shadow-lg shrink-0"
-            />
+            <HeaderLogos />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold tracking-wider text-amber-300 uppercase">
