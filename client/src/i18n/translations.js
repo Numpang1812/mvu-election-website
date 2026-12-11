@@ -303,6 +303,7 @@ export const translations = {
       toastNoSelectedR2: 'សូមធីកជ្រើសរើសបេក្ខភាពយ៉ាងតិច ១ រូប។',
 
       codeSearchPlaceholder: 'ស្វែងរកឈ្មោះ ស្ថាប័ន ឬលេខកូដ',
+      codeNumberColumn: 'ល.រ.',
       codeAttendeeColumn: 'ឈ្មោះអ្នកចូលរួម',
       codeOrganizationColumn: 'ស្ថាប័ន',
       codeValueColumn: 'លេខកូដ',
@@ -618,6 +619,7 @@ export const translations = {
       toastNoSelectedR2: 'Please select at least 1 candidate.',
 
       codeSearchPlaceholder: 'Search name, organization, or code',
+      codeNumberColumn: 'No.',
       codeAttendeeColumn: 'Attendee',
       codeOrganizationColumn: 'Organization',
       codeValueColumn: 'Code',

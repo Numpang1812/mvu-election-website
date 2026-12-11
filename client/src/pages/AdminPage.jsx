@@ -1611,6 +1611,7 @@ export default function AdminPage() {
                   <table className="w-full min-w-[740px] text-left text-sm">
                     <thead className="sticky top-0 z-10 bg-slate-100 text-xs font-semibold text-slate-700">
                       <tr>
+                        <th scope="col" className="w-16 whitespace-nowrap px-4 py-3">{a.codeNumberColumn}</th>
                         <th scope="col" className="min-w-[220px] px-4 py-3">{a.codeAttendeeColumn}</th>
                         <th scope="col" className="px-4 py-3">{a.codeOrganizationColumn}</th>
                         <th scope="col" className="px-4 py-3">{a.codeValueColumn}</th>
@@ -1624,6 +1625,9 @@ export default function AdminPage() {
                         const isBusy = togglingCodeKey === rowKey;
                         return (
                           <tr key={rowKey} className="even:bg-slate-50/70 hover:bg-blue-50/60">
+                            <td className="px-4 py-3 tabular-nums text-slate-700">
+                              {c.attendee_number == null ? '—' : num(c.attendee_number)}
+                            </td>
                             <th scope="row" className="px-4 py-3 font-semibold leading-relaxed text-slate-900">
                               {c.attendee_name || c.label || (c.attendee_name === null ? a.codeUnassigned : '—')}
                               {c.attendee_search_alias && (
@@ -1708,7 +1712,7 @@ export default function AdminPage() {
                       })}
                       {filteredCodes.length === 0 && (
                         <tr>
-                          <td colSpan={5} className="py-8 text-center text-sm text-slate-600">{a.noCodesView}</td>
+                          <td colSpan={6} className="py-8 text-center text-sm text-slate-600">{a.noCodesView}</td>
                         </tr>
                       )}
                     </tbody>

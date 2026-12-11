@@ -408,7 +408,7 @@ router.get('/codes', async (req, res) => {
         }
       } else {
         const r1Res = await db.execute(
-          `SELECT c.id, c.code, c.is_used, a.attendee_name, a.search_alias, a.organization
+          `SELECT c.id, c.code, c.is_used, a.attendee_number, a.attendee_name, a.search_alias, a.organization
            FROM official_codes c
            LEFT JOIN official_code_attendees a ON a.code_id = c.id
            ORDER BY c.is_used ASC, c.id ASC`
@@ -419,6 +419,7 @@ router.get('/codes', async (req, res) => {
             code: String(r.code),
             round: 1,
             label: '',
+            attendee_number: r.attendee_number === null ? null : Number(r.attendee_number),
             attendee_name: r.attendee_name ?? null,
             attendee_search_alias: r.search_alias ?? null,
             organization: r.organization ?? null,

@@ -72,6 +72,7 @@ export async function initDatabase() {
       )`,
       `CREATE TABLE IF NOT EXISTS official_code_attendees (
         code_id INTEGER PRIMARY KEY REFERENCES official_codes(id) ON DELETE CASCADE,
+        attendee_number INTEGER CHECK (attendee_number > 0),
         attendee_name TEXT NOT NULL,
         search_alias TEXT NOT NULL DEFAULT '',
         organization TEXT NOT NULL CHECK (organization IN ('Unlisted', 'UME', 'MVU'))
@@ -108,6 +109,17 @@ export async function initDatabase() {
     ],
     'write'
   );
+
+  const attendeeColumns = 'PRAGMA table_info(official_code_attendees)';
+  if (!(await db.execute(attendeeColumns)).rows.some((column) => column.name === 'attendee_number')) {
+    try {
+      await db.execute(`ALTER TABLE official_code_attendees
+        ADD COLUMN attendee_number INTEGER CHECK (attendee_number > 0)`);
+    } catch (error) {
+      // Another instance may have added the column while this instance was starting.
+      if (!(await db.execute(attendeeColumns)).rows.some((column) => column.name === 'attendee_number')) throw error;
+    }
+  }
 
   // Ensure singleton settings row exists
   await db.execute({
