@@ -36,6 +36,7 @@ describe('code CSV export and slip name helpers', () => {
     );
 
     assert.deepEqual(rows[0], CODE_CSV_HEADERS);
+    assert.ok(!CODE_CSV_HEADERS.includes('Status'));
     assert.deepEqual(rows[1], [
       121,
       'ខ្ចៅ វិសាល P1',
@@ -43,7 +44,6 @@ describe('code CSV export and slip name helpers', () => {
       'Unlisted',
       'CAL6NXVWQ',
       'Round 1',
-      'Unused',
       '',
       'https://mvu-election.example/?code=CAL6NXVWQ',
       '',
@@ -55,7 +55,6 @@ describe('code CSV export and slip name helpers', () => {
       '',
       'MVU2-AB12',
       'Round 2',
-      'Used',
       'EC Member #1',
       'https://mvu-election.example/?code=MVU2-AB12',
       '2026-12-12 19:00:00',
