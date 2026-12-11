@@ -36,9 +36,11 @@ export function createApp({ serveStatic = true } = {}) {
   app.use('/api', electionRoutes);
   app.use('/api/admin', adminRoutes);
 
-  // Serve built React app in persistent Node mode (Vercel serves client/dist via CDN)
+  // Serve built React app in persistent Node mode (Vercel serves dist/ via CDN)
   if (serveStatic) {
-    const distDir = path.resolve(process.cwd(), 'client', 'dist');
+    const rootDist = path.resolve(process.cwd(), 'dist');
+    const clientDist = path.resolve(process.cwd(), 'client', 'dist');
+    const distDir = fs.existsSync(rootDist) ? rootDist : clientDist;
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
       app.get('/{*splat}', (req, res, next) => {
