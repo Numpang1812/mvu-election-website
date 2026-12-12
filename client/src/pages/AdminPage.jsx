@@ -85,7 +85,7 @@ const EMPTY_FORM = {
   bio_en: '',
   photo_url: '',
   in_round_1: true,
-  in_round_2: false,
+  in_round_2: true,
 };
 
 function normalizeCodeSearch(value) {
@@ -295,7 +295,7 @@ export default function AdminPage() {
       setCodeRoundTab(2);
       setCodeBatch('');
       setSelectedCodeKeys(new Set());
-      setGenPrefix('MVU2');
+      setGenPrefix('ROUND2');
       showToast(`${a.toastPromotedPrefix} ${num(res.promoted_count)} ${a.toastPromotedSuffix}`);
     } catch (err) {
       showToast(
@@ -426,6 +426,19 @@ export default function AdminPage() {
       showToast(a.participantAddFailed, 'error');
     } finally {
       setAddingParticipant(false);
+    }
+  };
+
+  const handleSyncRound2Codes = async () => {
+    setGenerating(true);
+    try {
+      const res = await adminRequest('/codes/sync-round-2', passcode, { method: 'POST' });
+      await fetchAll();
+      showToast(res.count > 0 ? a.toastSyncR2Success : a.toastSyncR2AllSet);
+    } catch {
+      showToast(a.toastGenFail, 'error');
+    } finally {
+      setGenerating(false);
     }
   };
 
@@ -573,19 +586,47 @@ export default function AdminPage() {
   const handleExportResultsCsv = (roundNum) => {
     const rData = roundNum === 1 ? overview?.round1 : overview?.round2;
     if (!rData) return;
-    const rows = [
-      ['Rank', 'Ballot #', 'Name (KH)', 'Name (EN)', 'Generation', 'Votes', 'Percentage', 'Qualified'],
-      ...rData.candidates.map((c, idx) => [
-        idx + 1,
-        c.ballot_number,
-        c.name_km,
-        c.name_en,
-        c.generation_km,
-        c.votes,
-        `${c.percentage}%`,
-        c.qualified ? 'YES' : 'NO',
-      ]),
-    ];
+    const rows =
+      roundNum === 2
+        ? [
+            [
+              'Rank',
+              'Ballot #',
+              'Name (KH)',
+              'Name (EN)',
+              'Generation',
+              'President Votes',
+              'Vice President Votes',
+              'Secretary General Votes',
+              'Total Role Votes',
+              'Roles Awarded',
+            ],
+            ...rData.candidates.map((c, idx) => [
+              idx + 1,
+              c.ballot_number,
+              c.name_km,
+              c.name_en,
+              c.generation_km,
+              c.president_votes ?? 0,
+              c.vice_president_votes ?? 0,
+              c.secretary_general_votes ?? 0,
+              c.votes,
+              (c.roles_awarded || []).join('; '),
+            ]),
+          ]
+        : [
+            ['Rank', 'Ballot #', 'Name (KH)', 'Name (EN)', 'Generation', 'Votes', 'Percentage', 'Qualified'],
+            ...rData.candidates.map((c, idx) => [
+              idx + 1,
+              c.ballot_number,
+              c.name_km,
+              c.name_en,
+              c.generation_km,
+              c.votes,
+              `${c.percentage}%`,
+              c.qualified ? 'YES' : 'NO',
+            ]),
+          ];
     downloadCsv(`mvuac-results-round${roundNum}.csv`, rows);
   };
 
@@ -1513,7 +1554,7 @@ export default function AdminPage() {
                           setCodeRoundTab(r);
                           setCodeBatch('');
                           setSelectedCodeKeys(new Set());
-                          setGenPrefix(r === 1 ? '' : 'MVU2');
+                          setGenPrefix(r === 1 ? '' : 'ROUND2');
                         }}
                         className={`px-4 py-1.5 rounded-lg text-xs sm:text-sm font-bold cursor-pointer ${
                           codeRoundTab === r
@@ -1529,6 +1570,17 @@ export default function AdminPage() {
                   </div>
 
                   <div className="flex flex-wrap gap-2">
+                    {codeRoundTab === 2 && (
+                      <button
+                        type="button"
+                        disabled={generating}
+                        onClick={handleSyncRound2Codes}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>{a.syncR2CodesBtn}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -1976,8 +2028,18 @@ export default function AdminPage() {
                             <th className="px-4 py-2.5">{a.colRank}</th>
                             <th className="px-4 py-2.5">{a.colBallotNo}</th>
                             <th className="px-4 py-2.5">{a.colCandidate}</th>
-                            <th className="px-4 py-2.5 text-right">{a.colVotesOnly}</th>
-                            <th className="px-4 py-2.5 text-right">%</th>
+                            {rNum === 2 ? (
+                              <>
+                                <th className="px-3 py-2.5 text-right">{a.badgePresident}</th>
+                                <th className="px-3 py-2.5 text-right">{a.badgeVp}</th>
+                                <th className="px-3 py-2.5 text-right">{a.badgeSg}</th>
+                              </>
+                            ) : (
+                              <>
+                                <th className="px-4 py-2.5 text-right">{a.colVotesOnly}</th>
+                                <th className="px-4 py-2.5 text-right">%</th>
+                              </>
+                            )}
                             <th className="px-4 py-2.5 text-right">{a.colStatus}</th>
                           </tr>
                         </thead>
@@ -1994,23 +2056,54 @@ export default function AdminPage() {
                                   ({lang === 'km' ? c.name_en : c.name_km})
                                 </span>
                               </td>
-                              <td className="px-4 py-2.5 text-right font-bold tabular-nums">
-                                {num(c.votes)}
-                              </td>
-                              <td className="px-4 py-2.5 text-right tabular-nums text-slate-600">
-                                {c.percentage}%
-                              </td>
+                              {rNum === 2 ? (
+                                <>
+                                  <td className="px-3 py-2.5 text-right font-bold tabular-nums text-amber-700">
+                                    {num(c.president_votes ?? 0)}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right font-bold tabular-nums text-blue-700">
+                                    {num(c.vice_president_votes ?? 0)}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right font-bold tabular-nums text-emerald-700">
+                                    {num(c.secretary_general_votes ?? 0)}
+                                  </td>
+                                </>
+                              ) : (
+                                <>
+                                  <td className="px-4 py-2.5 text-right font-bold tabular-nums">
+                                    {num(c.votes)}
+                                  </td>
+                                  <td className="px-4 py-2.5 text-right tabular-nums text-slate-600">
+                                    {c.percentage}%
+                                  </td>
+                                </>
+                              )}
                               <td className="px-4 py-2.5 text-right">
-                                {c.qualified ? (
-                                  <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-                                    {rNum === 1
-                                      ? a.badgeQualified
-                                      : c.role_awarded === 'president'
-                                      ? a.badgePresident
-                                      : c.role_awarded === 'vice_president'
-                                      ? a.badgeVp
-                                      : a.badgeTied}
-                                  </span>
+                                {rNum === 1 ? (
+                                  c.qualified ? (
+                                    <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                                      {a.badgeQualified}
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-slate-400">—</span>
+                                  )
+                                ) : (c.roles_awarded || []).length > 0 ? (
+                                  <div className="inline-flex flex-wrap justify-end gap-1">
+                                    {(c.roles_awarded || []).map((roleTag) => (
+                                      <span
+                                        key={roleTag}
+                                        className="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800"
+                                      >
+                                        {roleTag === 'president'
+                                          ? a.badgePresident
+                                          : roleTag === 'vice_president'
+                                          ? a.badgeVp
+                                          : roleTag === 'secretary_general'
+                                          ? a.badgeSg
+                                          : a.badgeTied}
+                                      </span>
+                                    ))}
+                                  </div>
                                 ) : (
                                   <span className="text-xs text-slate-400">—</span>
                                 )}
@@ -2019,7 +2112,7 @@ export default function AdminPage() {
                           ))}
                           {rData.candidates.length === 0 && (
                             <tr>
-                              <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                              <td colSpan={rNum === 2 ? 7 : 6} className="px-4 py-8 text-center text-slate-400">
                                 {a.noCandInRound}
                                 {num(rNum)}
                               </td>

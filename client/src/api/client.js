@@ -31,10 +31,14 @@ export function verifyVotingCode(code) {
   });
 }
 
-export function submitVote(code, candidateId) {
+export function submitVote(code, candidateOrSelections) {
+  const payload =
+    candidateOrSelections && typeof candidateOrSelections === 'object'
+      ? { code, selections: candidateOrSelections }
+      : { code, candidateId: candidateOrSelections };
   return apiRequest('/api/vote', {
     method: 'POST',
-    body: JSON.stringify({ code, candidateId }),
+    body: JSON.stringify(payload),
   });
 }
 

@@ -1,10 +1,11 @@
 import { Link } from 'react-router-dom';
-import { ShieldCheck, AlertTriangle, Loader2, X, BarChart3 } from 'lucide-react';
+import { ShieldCheck, AlertTriangle, Loader2, X, BarChart3, Crown, Award, FileBadge } from 'lucide-react';
 import { useLang } from '../context/LanguageContext';
 import CandidateAvatar from './CandidateAvatar';
 
 export default function ConfirmVoteModal({
   candidate,
+  selections = null,
   round,
   submitting,
   errorMsg,
@@ -14,10 +15,39 @@ export default function ConfirmVoteModal({
 }) {
   const { lang, t, num } = useLang();
 
-  if (!candidate) return null;
+  const isRound2 = round === 2 && selections;
+  if (!isRound2 && !candidate) return null;
 
-  const primaryName = lang === 'km' ? candidate.name_km : candidate.name_en;
-  const secondaryName = lang === 'km' ? candidate.name_en : candidate.name_km;
+  const roleEntries = isRound2
+    ? [
+        {
+          key: 'president',
+          label: t.rolePresident,
+          cand: selections.president,
+          badgeCls: 'bg-amber-400 text-slate-950',
+          Icon: Crown,
+        },
+        {
+          key: 'vice_president',
+          label: t.roleVicePresident,
+          cand: selections.vice_president,
+          badgeCls: 'bg-blue-700 text-white',
+          Icon: Award,
+        },
+        {
+          key: 'secretary_general',
+          label: t.roleSecretaryGeneral,
+          cand: selections.secretary_general,
+          badgeCls: 'bg-emerald-600 text-white',
+          Icon: FileBadge,
+        },
+      ]
+    : [];
+
+  if (isRound2 && roleEntries.some((entry) => !entry.cand)) return null;
+
+  const primaryName = !isRound2 ? (lang === 'km' ? candidate.name_km : candidate.name_en) : '';
+  const secondaryName = !isRound2 ? (lang === 'km' ? candidate.name_en : candidate.name_km) : '';
 
   return (
     <div
@@ -26,9 +56,9 @@ export default function ConfirmVoteModal({
       aria-modal="true"
       aria-labelledby="confirm-vote-title"
     >
-      <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
+      <div className="w-full max-w-md max-h-[92vh] flex flex-col rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
         {/* Top bar */}
-        <div className="bg-ceremonial-navy px-5 py-4 flex items-center justify-between text-white">
+        <div className="bg-ceremonial-navy px-5 py-4 flex items-center justify-between text-white shrink-0">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-amber-300" />
             <h2 id="confirm-vote-title" className="text-base sm:text-lg font-bold">
@@ -46,31 +76,62 @@ export default function ConfirmVoteModal({
           </button>
         </div>
 
-        <div className="p-5 sm:p-6 space-y-4">
-          {/* Selected candidate preview */}
-          <div className="flex items-center gap-4 p-4 rounded-xl bg-blue-50/80 border border-blue-200">
-            <CandidateAvatar
-              photoUrl={candidate.photo_url}
-              nameKm={candidate.name_km}
-              nameEn={candidate.name_en}
-              ballotNumber={candidate.ballot_number}
-              size="md"
-            />
-            <div className="min-w-0">
-              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-800 text-amber-200">
-                {t.ballotNumberPrefix} {num(candidate.ballot_number)}
-              </span>
-              <p className="mt-1.5 text-lg font-bold text-slate-900 leading-snug">
-                {primaryName}
-              </p>
-              {secondaryName && secondaryName !== primaryName && (
-                <p className="text-xs font-medium text-slate-600">{secondaryName}</p>
-              )}
-              <p className="mt-1 text-xs font-semibold text-blue-800">
-                {round === 1 ? t.round1Badge : t.round2Badge}
-              </p>
+        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+          {/* Selected candidate(s) preview */}
+          {isRound2 ? (
+            <div className="space-y-2.5">
+              {roleEntries.map(({ key, label, cand, badgeCls, Icon }) => (
+                <div
+                  key={key}
+                  className="flex items-center gap-3 p-3 rounded-xl bg-blue-50/70 border border-blue-200"
+                >
+                  <CandidateAvatar
+                    photoUrl={cand.photo_url}
+                    nameKm={cand.name_km}
+                    nameEn={cand.name_en}
+                    ballotNumber={cand.ballot_number}
+                    size="sm"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold ${badgeCls}`}
+                    >
+                      <Icon className="w-3 h-3 shrink-0" />
+                      <span>{label}</span>
+                    </span>
+                    <p className="mt-1 text-sm font-bold text-slate-900 leading-snug truncate">
+                      #{lang === 'km' ? num(cand.ballot_number) : String(cand.ballot_number).padStart(2, '0')}{' '}
+                      {lang === 'km' ? cand.name_km : cand.name_en}
+                    </p>
+                  </div>
+                </div>
+              ))}
             </div>
-          </div>
+          ) : (
+            <div className="flex items-center gap-4 p-4 rounded-xl bg-blue-50/80 border border-blue-200">
+              <CandidateAvatar
+                photoUrl={candidate.photo_url}
+                nameKm={candidate.name_km}
+                nameEn={candidate.name_en}
+                ballotNumber={candidate.ballot_number}
+                size="md"
+              />
+              <div className="min-w-0">
+                <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-800 text-amber-200">
+                  {t.ballotNumberPrefix} {num(candidate.ballot_number)}
+                </span>
+                <p className="mt-1.5 text-lg font-bold text-slate-900 leading-snug">
+                  {primaryName}
+                </p>
+                {secondaryName && secondaryName !== primaryName && (
+                  <p className="text-xs font-medium text-slate-600">{secondaryName}</p>
+                )}
+                <p className="mt-1 text-xs font-semibold text-blue-800">
+                  {round === 1 ? t.round1Badge : t.round2Badge}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Warning & privacy assurance */}
           <div className="space-y-2.5">

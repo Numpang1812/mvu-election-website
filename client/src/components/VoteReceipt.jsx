@@ -1,4 +1,4 @@
-import { CheckCircle2, RotateCcw, BarChart3, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, RotateCcw, BarChart3, ShieldCheck, Crown, Award, FileBadge } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useLang } from '../context/LanguageContext';
 import CandidateAvatar from './CandidateAvatar';
@@ -6,12 +6,39 @@ import CandidateAvatar from './CandidateAvatar';
 export default function VoteReceipt({ receipt, onResetForNextVoter }) {
   const { lang, t, num } = useLang();
 
+  const isRound2 = receipt.round === 2 && receipt.selections;
   const candidate = receipt.candidate;
-  const primaryName = lang === 'km' ? candidate.name_km : candidate.name_en;
+  const primaryName = candidate ? (lang === 'km' ? candidate.name_km : candidate.name_en) : '';
   const votedTime = new Date(receipt.voted_at).toLocaleTimeString(
     lang === 'km' ? 'km-KH' : 'en-US',
     { hour: '2-digit', minute: '2-digit', second: '2-digit' }
   );
+
+  const roleEntries = isRound2
+    ? [
+        {
+          key: 'president',
+          label: t.rolePresident,
+          cand: receipt.selections.president,
+          badgeCls: 'bg-amber-400 text-slate-950',
+          Icon: Crown,
+        },
+        {
+          key: 'vice_president',
+          label: t.roleVicePresident,
+          cand: receipt.selections.vice_president,
+          badgeCls: 'bg-blue-700 text-white',
+          Icon: Award,
+        },
+        {
+          key: 'secretary_general',
+          label: t.roleSecretaryGeneral,
+          cand: receipt.selections.secretary_general,
+          badgeCls: 'bg-emerald-600 text-white',
+          Icon: FileBadge,
+        },
+      ]
+    : [];
 
   return (
     <section className="max-w-xl mx-auto px-4 py-8 sm:py-12">
@@ -28,29 +55,65 @@ export default function VoteReceipt({ receipt, onResetForNextVoter }) {
         </div>
 
         <div className="p-6 sm:p-8 space-y-6">
-          {/* Voted candidate card */}
+          {/* Voted candidate(s) card */}
           <div>
             <p className={`text-xs font-semibold uppercase text-slate-500 mb-2 ${lang === 'en' ? 'tracking-wider' : ''}`}>
               {t.receiptVotedFor}
             </p>
-            <div className="flex items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
-              <CandidateAvatar
-                photoUrl={candidate.photo_url}
-                nameKm={candidate.name_km}
-                nameEn={candidate.name_en}
-                ballotNumber={candidate.ballot_number}
-                size="md"
-              />
-              <div>
-                <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-800 text-amber-200">
-                  {t.ballotNumberPrefix} {num(candidate.ballot_number)}
-                </span>
-                <p className="mt-1.5 text-lg font-bold text-slate-900">{primaryName}</p>
-                <p className="text-xs text-slate-500">
-                  {lang === 'km' ? candidate.name_en : candidate.name_km}
-                </p>
+            {isRound2 ? (
+              <div className="space-y-2.5">
+                {roleEntries.map(({ key, label, cand, badgeCls, Icon }) =>
+                  cand ? (
+                    <div
+                      key={key}
+                      className="flex items-center gap-3.5 p-3.5 rounded-2xl bg-slate-50 border border-slate-200"
+                    >
+                      <CandidateAvatar
+                        photoUrl={cand.photo_url}
+                        nameKm={cand.name_km}
+                        nameEn={cand.name_en}
+                        ballotNumber={cand.ballot_number}
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${badgeCls}`}
+                        >
+                          <Icon className="w-3 h-3 shrink-0" />
+                          <span>{label}</span>
+                        </span>
+                        <p className="mt-1 text-base font-bold text-slate-900 truncate">
+                          #{lang === 'km' ? num(cand.ballot_number) : String(cand.ballot_number).padStart(2, '0')}{' '}
+                          {lang === 'km' ? cand.name_km : cand.name_en}
+                        </p>
+                        <p className="text-xs text-slate-500 truncate">
+                          {lang === 'km' ? cand.name_en : cand.name_km}
+                        </p>
+                      </div>
+                    </div>
+                  ) : null
+                )}
               </div>
-            </div>
+            ) : candidate ? (
+              <div className="flex items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                <CandidateAvatar
+                  photoUrl={candidate.photo_url}
+                  nameKm={candidate.name_km}
+                  nameEn={candidate.name_en}
+                  ballotNumber={candidate.ballot_number}
+                  size="md"
+                />
+                <div>
+                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-800 text-amber-200">
+                    {t.ballotNumberPrefix} {num(candidate.ballot_number)}
+                  </span>
+                  <p className="mt-1.5 text-lg font-bold text-slate-900">{primaryName}</p>
+                  <p className="text-xs text-slate-500">
+                    {lang === 'km' ? candidate.name_en : candidate.name_km}
+                  </p>
+                </div>
+              </div>
+            ) : null}
           </div>
 
           {/* Receipt details */}

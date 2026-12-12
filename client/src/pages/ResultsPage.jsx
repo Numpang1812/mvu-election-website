@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   Crown,
   Award,
+  FileBadge,
   Users,
   Vote,
   Maximize2,
@@ -62,9 +63,37 @@ export default function ResultsPage() {
   const seats = settings?.seats_count ?? 11;
   const candidates = data?.candidates || [];
   const maxVotes = Math.max(1, ...candidates.map((c) => c.votes));
+  const positions = data?.positions || null;
 
-  const president = displayRound === 2 ? candidates[0] : null;
-  const vicePresident = displayRound === 2 ? candidates[1] : null;
+  const r2Roles = [
+    {
+      key: 'president',
+      title: t.presidentTitle,
+      shortTitle: t.rolePresident,
+      accent: 'from-amber-500/25 via-amber-400/10 to-slate-900/60 border-amber-400/70',
+      badge: 'bg-amber-400 text-slate-950',
+      barCls: 'from-amber-400 via-yellow-300 to-amber-500',
+      Icon: Crown,
+    },
+    {
+      key: 'vice_president',
+      title: t.vicePresidentTitle,
+      shortTitle: t.roleVicePresident,
+      accent: 'from-sky-500/25 via-blue-500/10 to-slate-900/60 border-sky-400/60',
+      badge: 'bg-sky-300 text-slate-950',
+      barCls: 'from-sky-400 via-blue-400 to-blue-600',
+      Icon: Award,
+    },
+    {
+      key: 'secretary_general',
+      title: t.secretaryGeneralTitle,
+      shortTitle: t.roleSecretaryGeneral,
+      accent: 'from-emerald-500/25 via-teal-500/10 to-slate-900/60 border-emerald-400/60',
+      badge: 'bg-emerald-300 text-slate-950',
+      barCls: 'from-emerald-400 via-teal-300 to-emerald-500',
+      Icon: FileBadge,
+    },
+  ];
 
   return (
     <div className="min-h-screen flex flex-col bg-projector-dark text-white">
@@ -237,12 +266,12 @@ export default function ResultsPage() {
                   <span>{t.seatsTarget}</span>
                   <Crown className="w-4 h-4 text-amber-300" />
                 </div>
-                <p className="mt-2 text-xl sm:text-2xl font-bold text-amber-300">
+                <p className="mt-2 text-lg sm:text-xl font-bold text-amber-300">
                   {displayRound === 1
                     ? `Top ${num(seats)}`
                     : lang === 'km'
-                    ? 'ប្រធាន & អនុប្រធាន'
-                    : 'President & VP'}
+                    ? 'ប្រធាន • អនុប្រធាន • អគ្គលេខាធិការ'
+                    : 'President • VP • Sec. Gen'}
                 </p>
                 <p className="mt-0.5 text-xs text-blue-200/75">
                   {displayRound === 1 ? t.round1Badge : t.round2Badge}
@@ -279,87 +308,176 @@ export default function ResultsPage() {
               </div>
             )}
             {displayRound === 2 &&
-              (data.ties?.round2_president || data.ties?.round2_vice_president) && (
+              (data.ties?.round2_president ||
+                data.ties?.round2_vice_president ||
+                data.ties?.round2_secretary_general) && (
                 <div className="rounded-2xl bg-amber-500/20 border border-amber-400/60 px-5 py-3.5 flex items-center gap-3 text-amber-100 text-sm font-semibold">
                   <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0" />
                   <span>{t.tieAlertR2}</span>
                 </div>
               )}
 
-            {/* Round 2 Podium Spotlight */}
-            {displayRound === 2 && candidates.length > 0 && (
-              <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {[
-                  {
-                    item: president,
-                    title: t.presidentTitle,
-                    rankLabel: '#1',
-                    accent:
-                      'from-amber-500/25 via-amber-400/10 to-slate-900/60 border-amber-400/70',
-                    badge: 'bg-amber-400 text-slate-950',
-                    Icon: Crown,
-                  },
-                  {
-                    item: vicePresident,
-                    title: t.vicePresidentTitle,
-                    rankLabel: '#2',
-                    accent:
-                      'from-sky-500/25 via-blue-500/10 to-slate-900/60 border-sky-400/60',
-                    badge: 'bg-sky-300 text-slate-950',
-                    Icon: Award,
-                  },
-                ].map(({ item, title, rankLabel, accent, badge, Icon }) =>
-                  item ? (
-                    <div
-                      key={rankLabel}
-                      className={`rounded-3xl bg-gradient-to-br ${accent} border-2 p-5 sm:p-6 shadow-xl flex items-center gap-4`}
-                    >
-                      <CandidateAvatar
-                        photoUrl={item.photo_url}
-                        nameKm={item.name_km}
-                        nameEn={item.name_en}
-                        ballotNumber={item.ballot_number}
-                        size="lg"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold ${badge}`}
+            {/* Round 2: 3-Role Podium Spotlight + Separate Role Leaderboards */}
+            {displayRound === 2 ? (
+              candidates.length === 0 ? (
+                <section className="rounded-3xl bg-white/6 border border-white/12 p-4 sm:p-6">
+                  <p className="py-12 text-center text-blue-200/80 text-sm">
+                    {lang === 'km'
+                      ? 'មិនទាន់មានបេក្ខភាពជុំទី២ នៅឡើយទេ (សូមរង់ចាំបញ្ចប់ជុំទី១)។'
+                      : 'No Round 2 candidates promoted yet. Waiting for Round 1 completion.'}
+                  </p>
+                </section>
+              ) : (
+                <>
+                  {/* 3-Column Leadership Podium */}
+                  <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {r2Roles.map(({ key, title, accent, badge, Icon }) => {
+                      const posData = positions?.[key];
+                      const leader = posData?.candidates?.[0] || null;
+                      const isTie = Boolean(posData?.tie_for_first);
+                      return (
+                        <div
+                          key={key}
+                          className={`rounded-3xl bg-gradient-to-br ${accent} border-2 p-5 shadow-xl flex items-center gap-4`}
                         >
-                          <Icon className="w-3.5 h-3.5" />
-                          {title}
-                        </span>
-                        <h2 className="mt-2 text-xl sm:text-2xl font-bold text-white truncate">
-                          {item.votes > 0
-                            ? lang === 'km'
-                              ? item.name_km
-                              : item.name_en
-                            : '—'}
-                        </h2>
-                        <div className="mt-2 flex items-baseline gap-3">
-                          <span className="text-3xl font-extrabold text-amber-300 tabular-nums">
-                            {num(item.votes)}
-                          </span>
-                          <span className="text-sm text-blue-100/80">
-                            {t.votesUnit} ({item.percentage}%)
-                          </span>
+                          {leader && leader.votes > 0 && !isTie ? (
+                            <CandidateAvatar
+                              photoUrl={leader.photo_url}
+                              nameKm={leader.name_km}
+                              nameEn={leader.name_en}
+                              ballotNumber={leader.ballot_number}
+                              size="md"
+                            />
+                          ) : (
+                            <div className="w-16 h-16 rounded-2xl bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
+                              <Icon className="w-7 h-7 text-amber-300/80" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold ${badge}`}
+                            >
+                              <Icon className="w-3.5 h-3.5" />
+                              {title}
+                            </span>
+                            <h2 className="mt-2 text-lg sm:text-xl font-bold text-white truncate">
+                              {isTie
+                                ? lang === 'km'
+                                  ? 'សំឡេងស្មើគ្នា (លេខ១)'
+                                  : 'Tied for #1'
+                                : leader && leader.votes > 0
+                                ? lang === 'km'
+                                  ? leader.name_km
+                                  : leader.name_en
+                                : '—'}
+                            </h2>
+                            <div className="mt-1.5 flex items-baseline gap-2.5">
+                              <span className="text-2xl sm:text-3xl font-extrabold text-amber-300 tabular-nums">
+                                {num(leader?.votes ?? 0)}
+                              </span>
+                              <span className="text-xs sm:text-sm text-blue-100/80">
+                                {t.votesUnit} ({leader?.percentage ?? 0}%)
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    </div>
-                  ) : null
-                )}
-              </section>
-            )}
+                      );
+                    })}
+                  </section>
 
-            {/* Main Live Ranking Bars */}
+                  {/* 3 Separate Role Leaderboards */}
+                  <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    {r2Roles.map(({ key, shortTitle, badge, barCls, Icon }) => {
+                      const posData = positions?.[key];
+                      const posCandidates = posData?.candidates || [];
+                      const posMax = Math.max(1, ...posCandidates.map((c) => c.votes));
+                      return (
+                        <div
+                          key={key}
+                          className="rounded-3xl bg-white/6 border border-white/12 p-4 sm:p-5 space-y-3"
+                        >
+                          <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold ${badge}`}
+                            >
+                              <Icon className="w-3.5 h-3.5" />
+                              {shortTitle}
+                            </span>
+                            <span className="text-xs text-blue-200/80 tabular-nums">
+                              {num(posData?.total_votes ?? 0)} {t.votesUnit}
+                            </span>
+                          </div>
+
+                          <div className="space-y-2.5">
+                            {posCandidates.map((cand, idx) => {
+                              const barPct =
+                                cand.votes > 0 ? Math.max(5, (cand.votes / posMax) * 100) : 0;
+                              const isLeader = cand.elected || cand.tied_for_first;
+                              return (
+                                <div
+                                  key={`${key}-${cand.id}`}
+                                  className={`rounded-2xl p-3 border transition-all duration-300 ${
+                                    isLeader
+                                      ? 'bg-blue-950/75 border-amber-400/50 shadow-sm'
+                                      : 'bg-slate-950/45 border-white/10 opacity-85'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5">
+                                    <div
+                                      className={`w-7 h-7 rounded-lg flex items-center justify-center font-latin font-extrabold text-xs shrink-0 tabular-nums ${
+                                        cand.votes === 0
+                                          ? 'bg-white/10 text-slate-400'
+                                          : isLeader
+                                          ? badge
+                                          : 'bg-white/10 text-blue-200'
+                                      }`}
+                                    >
+                                      {idx + 1}
+                                    </div>
+                                    <CandidateAvatar
+                                      photoUrl={cand.photo_url}
+                                      nameKm={cand.name_km}
+                                      nameEn={cand.name_en}
+                                      ballotNumber={cand.ballot_number}
+                                      size="sm"
+                                    />
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <p className="text-xs sm:text-sm font-bold text-white truncate">
+                                          <span className="text-amber-300/90 font-latin mr-1">
+                                            #{String(cand.ballot_number).padStart(2, '0')}
+                                          </span>
+                                          {lang === 'km' ? cand.name_km : cand.name_en}
+                                        </p>
+                                        <span className="text-sm sm:text-base font-extrabold text-amber-300 tabular-nums shrink-0">
+                                          {num(cand.votes)}
+                                        </span>
+                                      </div>
+                                      <div className="mt-1.5 h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                                        <div
+                                          className={`h-full rounded-full bg-gradient-to-r transition-all duration-500 ${
+                                            isLeader ? barCls : 'from-slate-500/70 to-slate-400/70'
+                                          }`}
+                                          style={{ width: `${barPct}%` }}
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </section>
+                </>
+              )
+            ) : (
+            /* Round 1 Main Live Ranking Bars */
             <section className="rounded-3xl bg-white/6 border border-white/12 p-4 sm:p-6 space-y-3">
               {candidates.length === 0 ? (
-                <p className="py-12 text-center text-blue-200/80 text-sm">
-                  {displayRound === 2
-                    ? lang === 'km'
-                      ? 'មិនទាន់មានបេក្ខភាពជុំទី២ នៅឡើយទេ (សូមរង់ចាំបញ្ចប់ជុំទី១)។'
-                      : 'No Round 2 candidates promoted yet. Waiting for Round 1 completion.'
-                    : t.noVotesYet}
-                </p>
+                <p className="py-12 text-center text-blue-200/80 text-sm">{t.noVotesYet}</p>
               ) : (
                 candidates.map((cand, idx) => {
                   const barPct = cand.votes > 0 ? Math.max(4, (cand.votes / maxVotes) * 100) : 0;
@@ -462,6 +580,7 @@ export default function ResultsPage() {
                 })
               )}
             </section>
+            )}
           </>
         )}
       </main>

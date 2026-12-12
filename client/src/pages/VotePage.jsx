@@ -17,7 +17,16 @@ import {
   Sparkles,
   Users,
   X,
+  Crown,
+  Award,
+  FileBadge,
 } from 'lucide-react';
+
+const EMPTY_R2_SELECTIONS = {
+  president: null,
+  vice_president: null,
+  secretary_general: null,
+};
 import { fetchElection, verifyVotingCode, submitVote } from '../api/client';
 import { useLang } from '../context/LanguageContext';
 import TopBar from '../components/TopBar';
@@ -40,8 +49,10 @@ export default function VotePage() {
   const [codeReason, setCodeReason] = useState(null);
   const [codeError, setCodeError] = useState('');
   const [voterProfile, setVoterProfile] = useState(null);
+  const [voterCandidateId, setVoterCandidateId] = useState(null);
 
   const [selectedId, setSelectedId] = useState(null);
+  const [r2Selections, setR2Selections] = useState(EMPTY_R2_SELECTIONS);
   const [search, setSearch] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -58,6 +69,12 @@ export default function VotePage() {
           return t.errCodeRequired;
         case 'CANDIDATE_REQUIRED':
           return t.errCandidateRequired;
+        case 'SELECTIONS_REQUIRED':
+          return t.errSelectionsRequired;
+        case 'DUPLICATE_CANDIDATE_SELECTION':
+          return t.errDuplicateSelection;
+        case 'CANNOT_VOTE_FOR_SELF':
+          return t.errCannotVoteSelf;
         case 'CODE_INVALID':
           return t.errCodeInvalid;
         case 'CODE_ALREADY_USED':
@@ -90,10 +107,12 @@ export default function VotePage() {
         // Clear selection if round switched while guest had page open
         if (prev && prev.settings.active_round !== data.settings.active_round) {
           setSelectedId(null);
+          setR2Selections(EMPTY_R2_SELECTIONS);
           setCodeStatus(null);
           setCodeReason(null);
           setCodeError('');
           setVoterProfile(null);
+          setVoterCandidateId(null);
         }
         return data;
       });
@@ -125,6 +144,7 @@ export default function VotePage() {
       setCodeReason(null);
       setCodeError('');
       setVoterProfile(null);
+      setVoterCandidateId(null);
       try {
         const res = await verifyVotingCode(cleaned);
         if (res.valid) {
@@ -137,6 +157,15 @@ export default function VotePage() {
               ? { name: res.voter_name, alias: res.voter_alias || '' }
               : null
           );
+          const selfId = res.voter_candidate_id != null ? Number(res.voter_candidate_id) : null;
+          setVoterCandidateId(selfId);
+          if (selfId != null) {
+            setR2Selections((prev) => ({
+              president: prev.president === selfId ? null : prev.president,
+              vice_president: prev.vice_president === selfId ? null : prev.vice_president,
+              secretary_general: prev.secretary_general === selfId ? null : prev.secretary_general,
+            }));
+          }
           return true;
         }
         setCodeStatus('invalid');
@@ -187,6 +216,60 @@ export default function VotePage() {
     [candidates, selectedId]
   );
 
+  const isRound2 = settings?.active_round === 2;
+
+  const r2SelectedCandidates = useMemo(() => {
+    const byId = new Map(candidates.map((c) => [c.id, c]));
+    return {
+      president: r2Selections.president ? byId.get(r2Selections.president) || null : null,
+      vice_president: r2Selections.vice_president ? byId.get(r2Selections.vice_president) || null : null,
+      secretary_general: r2Selections.secretary_general
+        ? byId.get(r2Selections.secretary_general) || null
+        : null,
+    };
+  }, [candidates, r2Selections]);
+
+  const r2SelectedCount =
+    Number(Boolean(r2SelectedCandidates.president)) +
+    Number(Boolean(r2SelectedCandidates.vice_president)) +
+    Number(Boolean(r2SelectedCandidates.secretary_general));
+
+  const isSelectionComplete = isRound2 ? r2SelectedCount === 3 : Boolean(selectedCandidate);
+
+  const handleToggleR2Role = useCallback(
+    (candidateId, roleKey) => {
+      if (voterCandidateId != null && voterCandidateId === candidateId) return;
+      setR2Selections((prev) => {
+        if (prev[roleKey] === candidateId) {
+          return { ...prev, [roleKey]: null };
+        }
+        return {
+          president: roleKey === 'president' ? candidateId : prev.president === candidateId ? null : prev.president,
+          vice_president:
+            roleKey === 'vice_president'
+              ? candidateId
+              : prev.vice_president === candidateId
+              ? null
+              : prev.vice_president,
+          secretary_general:
+            roleKey === 'secretary_general'
+              ? candidateId
+              : prev.secretary_general === candidateId
+              ? null
+              : prev.secretary_general,
+        };
+      });
+    },
+    [voterCandidateId]
+  );
+
+  const getAssignedRoleForCandidate = (candidateId) => {
+    if (r2Selections.president === candidateId) return 'president';
+    if (r2Selections.vice_president === candidateId) return 'vice_president';
+    if (r2Selections.secretary_general === candidateId) return 'secretary_general';
+    return null;
+  };
+
   const handleOpenConfirm = async () => {
     setSubmitError('');
     if (!code.trim()) {
@@ -197,7 +280,7 @@ export default function VotePage() {
       codeInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
-    if (!selectedCandidate) {
+    if (!isSelectionComplete) {
       return;
     }
     // Verify code before opening modal if not yet verified
@@ -213,11 +296,17 @@ export default function VotePage() {
   };
 
   const handleConfirmVote = async () => {
-    if (!selectedCandidate) return;
+    if (!isSelectionComplete) return;
     setSubmitting(true);
     setSubmitError('');
     try {
-      const res = await submitVote(code, selectedCandidate.id);
+      const res = isRound2
+        ? await submitVote(code, {
+            president: r2Selections.president,
+            vice_president: r2Selections.vice_president,
+            secretary_general: r2Selections.secretary_general,
+          })
+        : await submitVote(code, selectedCandidate.id);
       if (navigator.vibrate) {
         navigator.vibrate(15);
       }
@@ -244,7 +333,9 @@ export default function VotePage() {
     setCodeReason(null);
     setCodeError('');
     setVoterProfile(null);
+    setVoterCandidateId(null);
     setSelectedId(null);
+    setR2Selections(EMPTY_R2_SELECTIONS);
     setSearch('');
     setSubmitError('');
     loadElection(true);
@@ -406,6 +497,7 @@ export default function VotePage() {
                         setCodeReason(null);
                         setCodeError('');
                         setVoterProfile(null);
+                        setVoterCandidateId(null);
                       }
                     }}
                     onKeyDown={(e) => {
@@ -438,6 +530,7 @@ export default function VotePage() {
                         setCodeReason(null);
                         setCodeError('');
                         setVoterProfile(null);
+                        setVoterCandidateId(null);
                         codeInputRef.current?.focus();
                       }}
                       className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 cursor-pointer"
@@ -488,7 +581,7 @@ export default function VotePage() {
                         </p>
                         <p className="mt-0.5 flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-emerald-800">
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                          <span>{t.codeVerified}</span>
+                          <span>{isRound2 ? t.codeVerifiedRound2 : t.codeVerified}</span>
                         </p>
                       </div>
                     </div>
@@ -499,7 +592,7 @@ export default function VotePage() {
                     className="mt-3 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm font-semibold text-emerald-900"
                   >
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>{t.codeVerified}</span>
+                    <span>{isRound2 ? t.codeVerifiedRound2 : t.codeVerified}</span>
                   </div>
                 ))}
 
@@ -575,13 +668,82 @@ export default function VotePage() {
                 </div>
               </div>
 
+              {/* Round 2: 3-Slot Leadership Role Selection Summary */}
+              {isRound2 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {[
+                    {
+                      key: 'president',
+                      label: t.rolePresident,
+                      cand: r2SelectedCandidates.president,
+                      Icon: Crown,
+                      filledCls: 'border-amber-400 bg-amber-50/70',
+                      badgeCls: 'bg-amber-400 text-slate-950',
+                    },
+                    {
+                      key: 'vice_president',
+                      label: t.roleVicePresident,
+                      cand: r2SelectedCandidates.vice_president,
+                      Icon: Award,
+                      filledCls: 'border-blue-500 bg-blue-50/70',
+                      badgeCls: 'bg-blue-700 text-white',
+                    },
+                    {
+                      key: 'secretary_general',
+                      label: t.roleSecretaryGeneral,
+                      cand: r2SelectedCandidates.secretary_general,
+                      Icon: FileBadge,
+                      filledCls: 'border-emerald-500 bg-emerald-50/70',
+                      badgeCls: 'bg-emerald-600 text-white',
+                    },
+                  ].map(({ key, label, cand, Icon, filledCls, badgeCls }) => (
+                    <div
+                      key={key}
+                      className={`rounded-2xl border-2 p-3.5 transition-colors ${
+                        cand ? filledCls : 'border-dashed border-slate-300 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold ${badgeCls}`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{label}</span>
+                        </span>
+                        {cand && (
+                          <button
+                            type="button"
+                            onClick={() => setR2Selections((prev) => ({ ...prev, [key]: null }))}
+                            className="p-1 rounded-md text-slate-400 hover:text-slate-700 cursor-pointer"
+                            aria-label={t.closeBtn}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <p
+                        className={`mt-2 text-sm font-bold truncate ${
+                          cand ? 'text-slate-900' : 'text-slate-400 font-medium'
+                        }`}
+                      >
+                        {cand
+                          ? `#${lang === 'km' ? num(cand.ballot_number) : String(cand.ballot_number).padStart(2, '0')} ${
+                              lang === 'km' ? cand.name_km : cand.name_en
+                            }`
+                          : t.r2SlotEmpty}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {filteredCandidates.length === 0 ? (
                 <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center text-sm text-slate-500">
                   {t.noSearchMatch}
                 </div>
               ) : (
                 <div
-                  role="radiogroup"
+                  role={isRound2 ? 'group' : 'radiogroup'}
                   aria-labelledby="candidates-section-title"
                   className="grid grid-cols-1 md:grid-cols-2 gap-5"
                 >
@@ -589,9 +751,13 @@ export default function VotePage() {
                     <CandidateCard
                       key={cand.id}
                       candidate={cand}
-                      selected={selectedId === cand.id}
+                      round={isRound2 ? 2 : 1}
+                      selected={!isRound2 && selectedId === cand.id}
+                      assignedRole={isRound2 ? getAssignedRoleForCandidate(cand.id) : null}
+                      isSelfCandidate={isRound2 && voterCandidateId != null && voterCandidateId === cand.id}
                       disabled={false}
                       onSelect={setSelectedId}
+                      onToggleRole={handleToggleR2Role}
                     />
                   ))}
                 </div>
@@ -608,7 +774,30 @@ export default function VotePage() {
         <div className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-8px_24px_rgba(15,23,42,0.08)]">
           <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
-              {selectedCandidate ? (
+              {isRound2 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-bold text-slate-700 mr-1 tabular-nums">
+                    {num(r2SelectedCount)}/{num(3)} {t.r2RolesPickedSuffix}
+                  </span>
+                  {[
+                    { key: 'president', label: t.rolePresident, picked: Boolean(r2SelectedCandidates.president) },
+                    { key: 'vice_president', label: t.roleVicePresident, picked: Boolean(r2SelectedCandidates.vice_president) },
+                    { key: 'secretary_general', label: t.roleSecretaryGeneral, picked: Boolean(r2SelectedCandidates.secretary_general) },
+                  ].map((item) => (
+                    <span
+                      key={item.key}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                        item.picked
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                          : 'bg-slate-100 border-slate-200 text-slate-500'
+                      }`}
+                    >
+                      {item.picked && <CheckCircle2 className="w-3 h-3 text-emerald-600" />}
+                      <span>{item.label}</span>
+                    </span>
+                  ))}
+                </div>
+              ) : selectedCandidate ? (
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span className="shrink-0 px-2 py-0.5 rounded-md bg-blue-800 text-amber-200 font-latin font-bold text-xs">
                     #{String(selectedCandidate.ballot_number).padStart(2, '0')}
@@ -631,10 +820,10 @@ export default function VotePage() {
 
             <button
               type="button"
-              disabled={!selectedCandidate}
+              disabled={!isSelectionComplete}
               onClick={handleOpenConfirm}
               className={`inline-flex items-center justify-center gap-2 px-6 sm:px-8 py-3 rounded-xl font-bold text-sm sm:text-base shadow-md transition-all duration-200 shrink-0 ${
-                selectedCandidate
+                isSelectionComplete
                   ? 'bg-blue-700 hover:bg-blue-800 text-white cursor-pointer ring-2 ring-amber-400/50'
                   : 'bg-slate-200 text-slate-500 cursor-not-allowed shadow-none'
               }`}
@@ -648,7 +837,8 @@ export default function VotePage() {
 
       {/* Confirmation Modal */}
       <ConfirmVoteModal
-        candidate={confirmOpen ? selectedCandidate : null}
+        candidate={confirmOpen && !isRound2 ? selectedCandidate : null}
+        selections={confirmOpen && isRound2 ? r2SelectedCandidates : null}
         round={settings?.active_round ?? 1}
         submitting={submitting}
         errorMsg={submitError}
