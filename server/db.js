@@ -34,6 +34,8 @@ export const db = createClient({
 
 export const DB_MODE = dbMode;
 
+export const ROUND2_POSITIONS = ['president', 'vice_president', 'secretary_general'];
+
 export function computeCodeTag(code, round) {
   const normalized = String(code || '')
     .trim()
@@ -136,7 +138,7 @@ export async function initDatabase() {
         bio_en TEXT NOT NULL DEFAULT '',
         photo_url TEXT NOT NULL DEFAULT '',
         in_round_1 INTEGER NOT NULL DEFAULT 1,
-        in_round_2 INTEGER NOT NULL DEFAULT 0,
+        in_round_2 INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       )`,
       `CREATE TABLE IF NOT EXISTS official_codes (
@@ -157,6 +159,8 @@ export async function initDatabase() {
         code TEXT NOT NULL UNIQUE,
         round INTEGER NOT NULL DEFAULT 1 CHECK (round IN (1, 2)),
         label TEXT NOT NULL DEFAULT '',
+        candidate_id INTEGER REFERENCES candidates(id) ON DELETE SET NULL,
+        is_test INTEGER NOT NULL DEFAULT 0 CHECK (is_test IN (0, 1)),
         is_used INTEGER NOT NULL DEFAULT 0,
         used_at TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -165,6 +169,7 @@ export async function initDatabase() {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         round INTEGER NOT NULL CHECK (round IN (1, 2)),
         candidate_id INTEGER NOT NULL,
+        position TEXT NOT NULL DEFAULT 'member',
         receipt_hash TEXT NOT NULL,
         code_tag TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -174,6 +179,7 @@ export async function initDatabase() {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         round INTEGER NOT NULL CHECK (round IN (1, 2)),
         candidate_id INTEGER NOT NULL,
+        position TEXT NOT NULL DEFAULT 'member',
         receipt_hash TEXT NOT NULL,
         code_tag TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -190,12 +196,20 @@ export async function initDatabase() {
   await ensureSettingsStatusCheck();
   await ensureColumn('official_code_attendees', 'attendee_number', 'INTEGER CHECK (attendee_number > 0)');
   await ensureColumn('official_codes', 'label', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn('voting_codes', 'candidate_id', 'INTEGER');
+  await ensureColumn('voting_codes', 'is_test', 'INTEGER NOT NULL DEFAULT 0');
   await ensureColumn('votes', 'code_tag', 'TEXT');
   await ensureColumn('test_votes', 'code_tag', 'TEXT');
+  await ensureColumn('votes', 'position', "TEXT NOT NULL DEFAULT 'member'");
+  await ensureColumn('test_votes', 'position', "TEXT NOT NULL DEFAULT 'member'");
   await db.batch(
     [
       'CREATE INDEX IF NOT EXISTS idx_votes_round_code_tag ON votes(round, code_tag)',
       'CREATE INDEX IF NOT EXISTS idx_test_votes_round_code_tag ON test_votes(round, code_tag)',
+      'CREATE INDEX IF NOT EXISTS idx_votes_round_position_candidate ON votes(round, position, candidate_id)',
+      'CREATE INDEX IF NOT EXISTS idx_test_votes_round_position_candidate ON test_votes(round, position, candidate_id)',
+      'CREATE INDEX IF NOT EXISTS idx_voting_codes_round_candidate ON voting_codes(round, candidate_id)',
+      'CREATE INDEX IF NOT EXISTS idx_voting_codes_round_test ON voting_codes(round, is_test)',
     ],
     'write'
   );
@@ -225,7 +239,7 @@ export async function initDatabase() {
       sql: `INSERT INTO candidates (
         ballot_number, name_km, name_en, generation_km, generation_en,
         role_km, role_en, bio_km, bio_en, photo_url, in_round_1, in_round_2
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`,
       args: [
         c.ballot_number,
         c.name_km,
@@ -252,12 +266,33 @@ export async function initDatabase() {
   if (Number(existingTestCodes.rows[0]?.cnt ?? 0) === 0) {
     await db.batch(
       SEED_R1_CODES.map((item) => ({
-        sql: `INSERT OR IGNORE INTO voting_codes (code, round, label) VALUES (?, 1, ?)`,
+        sql: `INSERT OR IGNORE INTO voting_codes (code, round, label, is_test) VALUES (?, 1, ?, 1)`,
         args: [item.code, item.label],
       })),
       'write'
     );
     console.log(`[DB] Seeded ${SEED_R1_CODES.length} localhost test R1 codes into voting_codes.`);
+  }
+
+  // Always ensure Round 2 localhost test codes exist (isolated via is_test = 1 so localhost never touches official ROUND2 codes)
+  const existingR2TestCodes = await db.execute(
+    'SELECT COUNT(*) AS cnt FROM voting_codes WHERE round = 2 AND is_test = 1'
+  );
+  if (Number(existingR2TestCodes.rows[0]?.cnt ?? 0) === 0) {
+    const allCands = (
+      await db.execute('SELECT id, ballot_number, name_km FROM candidates ORDER BY ballot_number ASC')
+    ).rows;
+    if (allCands.length > 0) {
+      await db.batch(
+        allCands.map((c) => ({
+          sql: `INSERT OR IGNORE INTO voting_codes (code, round, label, candidate_id, is_test)
+                VALUES (?, 2, ?, ?, 1)`,
+          args: [`ROUND2-TEST${Number(c.ballot_number)}`, String(c.name_km), Number(c.id)],
+        })),
+        'write'
+      );
+      console.log(`[DB] Seeded ${allCands.length} localhost test R2 codes into voting_codes.`);
+    }
   }
 }
 
@@ -285,7 +320,7 @@ export async function getResultsData(requestedRound, { useTestCodes = false } = 
   const eligibilityCol = round === 1 ? 'in_round_1' : 'in_round_2';
   const votesTable = useTestCodes ? 'test_votes' : 'votes';
 
-  const [candRes, codeRes] = await Promise.all([
+  const [candRes, codeRes, posRes, ballotCountRes] = await Promise.all([
     db.execute({
       sql: `
         SELECT
@@ -318,41 +353,188 @@ export async function getResultsData(requestedRound, { useTestCodes = false } = 
             SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used_codes
           FROM official_codes
         `)
+      : round === 2
+      ? db.execute({
+          sql: `
+            SELECT
+              COUNT(*) AS total_codes,
+              SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used_codes
+            FROM voting_codes
+            WHERE round = 2 AND is_test = ?
+          `,
+          args: [useTestCodes ? 1 : 0],
+        })
       : db.execute({
           sql: `
             SELECT
               COUNT(*) AS total_codes,
               SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used_codes
             FROM voting_codes
-            WHERE round = ?
+            WHERE round = 1
           `,
-          args: [round],
+          args: [],
         }),
+    round === 2
+      ? db.execute({
+          sql: `
+            SELECT candidate_id, position, COUNT(*) AS vote_count
+            FROM ${votesTable}
+            WHERE round = 2
+            GROUP BY candidate_id, position
+          `,
+          args: [],
+        })
+      : Promise.resolve({ rows: [] }),
+    round === 2
+      ? db.execute({
+          sql: `SELECT COUNT(DISTINCT receipt_hash) AS ballots_cast FROM ${votesTable} WHERE round = 2`,
+          args: [],
+        })
+      : Promise.resolve({ rows: [] }),
   ]);
 
-  const rawCandidates = candRes.rows.map((r) => ({
-    id: Number(r.id),
-    ballot_number: Number(r.ballot_number),
-    name_km: String(r.name_km),
-    name_en: String(r.name_en),
-    generation_km: String(r.generation_km),
-    generation_en: String(r.generation_en),
-    role_km: String(r.role_km),
-    role_en: String(r.role_en),
-    bio_km: String(r.bio_km),
-    bio_en: String(r.bio_en),
-    photo_url: String(r.photo_url || ''),
-    in_round_1: Number(r.in_round_1) === 1,
-    in_round_2: Number(r.in_round_2) === 1,
-    votes: Number(r.vote_count),
-  }));
+  const posVoteMap = new Map();
+  if (round === 2) {
+    for (const r of posRes.rows) {
+      const cid = Number(r.candidate_id);
+      const pos = String(r.position || 'member');
+      posVoteMap.set(`${cid}:${pos}`, Number(r.vote_count));
+    }
+  }
 
-  const totalVotes = rawCandidates.reduce((sum, c) => sum + c.votes, 0);
+  const rawCandidates = candRes.rows.map((r) => {
+    const id = Number(r.id);
+    const presidentVotes = round === 2 ? posVoteMap.get(`${id}:president`) || 0 : 0;
+    const vicePresidentVotes = round === 2 ? posVoteMap.get(`${id}:vice_president`) || 0 : 0;
+    const secretaryGeneralVotes = round === 2 ? posVoteMap.get(`${id}:secretary_general`) || 0 : 0;
+    return {
+      id,
+      ballot_number: Number(r.ballot_number),
+      name_km: String(r.name_km),
+      name_en: String(r.name_en),
+      generation_km: String(r.generation_km),
+      generation_en: String(r.generation_en),
+      role_km: String(r.role_km),
+      role_en: String(r.role_en),
+      bio_km: String(r.bio_km),
+      bio_en: String(r.bio_en),
+      photo_url: String(r.photo_url || ''),
+      in_round_1: Number(r.in_round_1) === 1,
+      in_round_2: Number(r.in_round_2) === 1,
+      votes: Number(r.vote_count),
+      ...(round === 2
+        ? {
+            president_votes: presidentVotes,
+            vice_president_votes: vicePresidentVotes,
+            secretary_general_votes: secretaryGeneralVotes,
+          }
+        : {}),
+    };
+  });
+
+  const totalRoleVotes = rawCandidates.reduce((sum, c) => sum + c.votes, 0);
+  const ballotsCast =
+    round === 2 ? Number(ballotCountRes.rows[0]?.ballots_cast ?? 0) : totalRoleVotes;
   const totalCodes = Number(codeRes.rows[0]?.total_codes ?? 0);
   const usedCodes = Number(codeRes.rows[0]?.used_codes ?? 0);
   const seats = settings.seats_count;
 
-  // Competition ranking (1, 2, 2, 4...) for transparency
+  if (round === 2) {
+    const positions = {};
+    const rolesByCandidate = new Map();
+
+    for (const pos of ROUND2_POSITIONS) {
+      const key = `${pos}_votes`;
+      const sorted = [...rawCandidates].sort(
+        (a, b) => (b[key] || 0) - (a[key] || 0) || a.ballot_number - b.ballot_number
+      );
+      const posTotal = sorted.reduce((sum, c) => sum + (c[key] || 0), 0);
+      let curRank = 0;
+      let prevV = -1;
+      const rankedPos = sorted.map((c, idx) => {
+        const v = c[key] || 0;
+        if (v !== prevV) {
+          curRank = idx + 1;
+          prevV = v;
+        }
+        return {
+          ...c,
+          votes: v,
+          position: idx + 1,
+          rank: curRank,
+          percentage: posTotal > 0 ? Number(((v / posTotal) * 100).toFixed(1)) : 0,
+        };
+      });
+
+      const tieForFirst =
+        rankedPos.length > 1 && rankedPos[0].votes > 0 && rankedPos[0].votes === rankedPos[1].votes;
+
+      const withAwards = rankedPos.map((c, idx) => {
+        const elected = c.votes > 0 && idx === 0 && !tieForFirst;
+        const tiedForFirst = c.votes > 0 && c.rank === 1 && tieForFirst;
+        if (elected || tiedForFirst) {
+          const list = rolesByCandidate.get(c.id) || [];
+          list.push(elected ? pos : `${pos}_tie`);
+          rolesByCandidate.set(c.id, list);
+        }
+        return {
+          ...c,
+          elected,
+          tied_for_first: tiedForFirst,
+        };
+      });
+
+      positions[pos] = {
+        key: pos,
+        total_votes: posTotal,
+        tie_for_first: tieForFirst,
+        winner: withAwards[0]?.elected ? withAwards[0] : null,
+        candidates: withAwards,
+      };
+    }
+
+    let curRank = 0;
+    let prevV = -1;
+    const candidates = rawCandidates.map((c, idx) => {
+      if (c.votes !== prevV) {
+        curRank = idx + 1;
+        prevV = c.votes;
+      }
+      const rolesAwarded = rolesByCandidate.get(c.id) || [];
+      return {
+        ...c,
+        position: idx + 1,
+        rank: curRank,
+        percentage: totalRoleVotes > 0 ? Number(((c.votes / totalRoleVotes) * 100).toFixed(1)) : 0,
+        qualified: rolesAwarded.length > 0,
+        role_awarded: rolesAwarded[0] || null,
+        roles_awarded: rolesAwarded,
+      };
+    });
+
+    return {
+      settings,
+      round: 2,
+      total_votes: ballotsCast,
+      total_ballots: ballotsCast,
+      total_role_votes: totalRoleVotes,
+      total_codes: totalCodes,
+      used_codes: usedCodes,
+      turnout_percent: totalCodes > 0 ? Number(((usedCodes / totalCodes) * 100).toFixed(1)) : 0,
+      ties: {
+        round1_cutoff: false,
+        round2_president: positions.president.tie_for_first,
+        round2_vice_president: positions.vice_president.tie_for_first,
+        round2_secretary_general: positions.secretary_general.tie_for_first,
+      },
+      positions,
+      candidates,
+      serverless: Boolean(process.env.VERCEL),
+      updated_at: new Date().toISOString(),
+    };
+  }
+
+  // Round 1 competition ranking (1, 2, 2, 4...) for transparency
   let currentRank = 0;
   let prevVotes = -1;
   const ranked = rawCandidates.map((c, idx) => {
@@ -360,7 +542,7 @@ export async function getResultsData(requestedRound, { useTestCodes = false } = 
       currentRank = idx + 1;
       prevVotes = c.votes;
     }
-    const percentage = totalVotes > 0 ? Number(((c.votes / totalVotes) * 100).toFixed(1)) : 0;
+    const percentage = totalRoleVotes > 0 ? Number(((c.votes / totalRoleVotes) * 100).toFixed(1)) : 0;
     return {
       ...c,
       position: idx + 1,
@@ -371,62 +553,29 @@ export async function getResultsData(requestedRound, { useTestCodes = false } = 
 
   // Detect cutoff tie in Round 1 (pos seats vs pos seats+1)
   const r1TieAtCutoff =
-    round === 1 &&
     ranked.length > seats &&
     ranked[seats - 1].votes > 0 &&
     ranked[seats - 1].votes === ranked[seats].votes;
 
-  // Detect ties for President (#1) or Vice President (#2) in Round 2
-  const r2TiePresident =
-    round === 2 &&
-    ranked.length > 1 &&
-    ranked[0].votes > 0 &&
-    ranked[0].votes === ranked[1].votes;
-  const r2TieVicePresident =
-    round === 2 &&
-    !r2TiePresident &&
-    ranked.length > 2 &&
-    ranked[1].votes > 0 &&
-    ranked[1].votes === ranked[2].votes;
-
-  const candidates = ranked.map((c) => {
-    let qualified = false;
-    let roleAwarded = null;
-
-    if (round === 1) {
-      // Official MVUAC rule: top N with >0 votes win; candidates with 0 votes are NOT selected
-      qualified = c.votes > 0 && c.position <= seats;
-    } else {
-      if (c.votes > 0 && c.position === 1 && !r2TiePresident) {
-        qualified = true;
-        roleAwarded = 'president';
-      } else if (c.votes > 0 && c.position === 2 && !r2TiePresident && !r2TieVicePresident) {
-        qualified = true;
-        roleAwarded = 'vice_president';
-      } else if (c.votes > 0 && c.rank <= 2) {
-        qualified = true;
-        roleAwarded = c.rank === 1 ? 'president_tie' : 'vice_president_tie';
-      }
-    }
-
-    return {
-      ...c,
-      qualified,
-      role_awarded: roleAwarded,
-    };
-  });
+  const candidates = ranked.map((c) => ({
+    ...c,
+    // Official MVUAC rule: top N with >0 votes win; candidates with 0 votes are NOT selected
+    qualified: c.votes > 0 && c.position <= seats,
+    role_awarded: null,
+  }));
 
   return {
     settings,
-    round,
-    total_votes: totalVotes,
+    round: 1,
+    total_votes: totalRoleVotes,
     total_codes: totalCodes,
     used_codes: usedCodes,
     turnout_percent: totalCodes > 0 ? Number(((usedCodes / totalCodes) * 100).toFixed(1)) : 0,
     ties: {
       round1_cutoff: r1TieAtCutoff,
-      round2_president: r2TiePresident,
-      round2_vice_president: r2TieVicePresident,
+      round2_president: false,
+      round2_vice_president: false,
+      round2_secretary_general: false,
     },
     candidates,
     serverless: Boolean(process.env.VERCEL),

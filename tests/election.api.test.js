@@ -303,9 +303,9 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     await api('/api/admin/settings', { method: 'PATCH', admin: true, body: { status: 'open' } });
   });
 
-  it('runs full 2-round flow: R1 cutoff tie detection, R2 promotion, wrong-round guard, President & VP ranking', async () => {
+  it('runs full 2-round flow: R1 cutoff tie detection, ROUND2 candidate codes, 3-role ballot, self-vote block, and separate leadership tallies', async () => {
     const el = await api('/api/election');
-    const [c1, c2, c3] = el.data.candidates;
+    const [c1, c2, c3, c4, c5] = el.data.candidates;
 
     // Set seats_count = 2 temporarily to test cutoff tie detection (#2 and #3 tied at 1 vote each)
     await api('/api/admin/settings', { method: 'PATCH', admin: true, body: { seats_count: 2 } });
@@ -324,15 +324,61 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     assert.equal(r1Clean.data.ties.round1_cutoff, false);
     assert.equal(r1Clean.data.candidates.filter((c) => c.qualified).length, 2);
 
-    // Promote Top 2 to Round 2 + auto-generate 2 Round 2 secret codes
-    const adv = await api('/api/admin/advance-round-2', {
+    // Promote 4 candidates (c1..c4) to Round 2 on production host -> generates official ROUND2-XXXXX codes
+    const advProd = await api('/api/admin/advance-round-2', {
       method: 'POST',
+      prod: true,
       admin: true,
-      body: { generate_codes: true, open_immediately: true },
+      body: {
+        candidate_ids: [c1.id, c2.id, c3.id, c4.id],
+        generate_codes: true,
+        open_immediately: true,
+      },
     });
-    assert.equal(adv.status, 200);
-    assert.equal(adv.data.promoted_count, 2);
-    assert.equal(adv.data.generated_codes.length, 2);
+    assert.equal(advProd.status, 200);
+    assert.equal(advProd.data.promoted_count, 4);
+    assert.equal(advProd.data.generated_codes.length, 4);
+    assert.ok(advProd.data.generated_codes.every((item) => item.code.startsWith('ROUND2-')));
+
+    // Localhost test Round 2 codes (ROUND2-TEST1..9) must be blocked on production host,
+    // and production ROUND2 codes must be blocked on localhost
+    const prodRejectsTestR2 = await api('/api/verify-code', {
+      method: 'POST',
+      prod: true,
+      body: { code: 'ROUND2-TEST1' },
+    });
+    assert.equal(prodRejectsTestR2.data.valid, false);
+    assert.equal(prodRejectsTestR2.data.reason, 'CODE_INVALID');
+
+    const localRejectsProdR2 = await api('/api/verify-code', {
+      method: 'POST',
+      body: { code: advProd.data.generated_codes[0].code },
+    });
+    assert.equal(localRejectsProdR2.data.valid, false);
+    assert.equal(localRejectsProdR2.data.reason, 'CODE_INVALID');
+
+    // Re-running sync-round-2 on localhost or prod should not duplicate existing candidate codes
+    const syncAgain = await api('/api/admin/codes/sync-round-2', { method: 'POST', admin: true });
+    assert.equal(syncAgain.status, 201);
+    assert.equal(syncAgain.data.count, 0);
+
+    // Admin localhost Round 2 code list includes ROUND2-TEST1..9 tied to candidates
+    const r2List = await api('/api/admin/codes?round=2', { admin: true });
+    const codeForC1 = r2List.data.codes.find((c) => c.candidate_id === c1.id);
+    const codeForC2 = r2List.data.codes.find((c) => c.candidate_id === c2.id);
+    const codeForC3 = r2List.data.codes.find((c) => c.candidate_id === c3.id);
+    assert.ok(codeForC1 && codeForC2 && codeForC3);
+    assert.equal(codeForC1.code, 'ROUND2-TEST1');
+    assert.equal(codeForC1.attendee_name, c1.name_km);
+    assert.equal(codeForC1.attendee_search_alias, c1.name_en);
+
+    // Verifying Round 2 code returns candidate welcome profile & voter_candidate_id
+    const vC1 = await api('/api/verify-code', { method: 'POST', body: { code: codeForC1.code } });
+    assert.equal(vC1.data.valid, true);
+    assert.equal(vC1.data.round, 2);
+    assert.equal(vC1.data.voter_name, c1.name_km);
+    assert.equal(vC1.data.voter_alias, c1.name_en);
+    assert.equal(vC1.data.voter_candidate_id, c1.id);
 
     // Round 1 code must be rejected during Round 2 with CODE_WRONG_ROUND
     const r1CodeInR2 = await api('/api/verify-code', {
@@ -344,33 +390,97 @@ describe('MVUAC Election API (isolated SQLite test DB)', () => {
     assert.equal(r1CodeInR2.data.code_round, 1);
     assert.equal(r1CodeInR2.data.active_round, 2);
 
-    // Non-qualified candidate (c3) must be rejected in Round 2
-    const r2Code1 = adv.data.generated_codes[0].code;
-    const r2Code2 = adv.data.generated_codes[1].code;
+    // Validation guards: missing selections, duplicate candidate, ineligible candidate, and self-vote
+    const missingSel = await api('/api/vote', {
+      method: 'POST',
+      body: { code: codeForC1.code, selections: { president: c2.id, vice_president: c3.id } },
+    });
+    assert.equal(missingSel.status, 400);
+    assert.equal(missingSel.data.error, 'SELECTIONS_REQUIRED');
+
+    const dupSel = await api('/api/vote', {
+      method: 'POST',
+      body: {
+        code: codeForC1.code,
+        selections: { president: c2.id, vice_president: c2.id, secretary_general: c3.id },
+      },
+    });
+    assert.equal(dupSel.status, 400);
+    assert.equal(dupSel.data.error, 'DUPLICATE_CANDIDATE_SELECTION');
+
     const badCand = await api('/api/vote', {
       method: 'POST',
-      body: { code: r2Code1, candidateId: c3.id },
+      body: {
+        code: codeForC1.code,
+        selections: { president: c2.id, vice_president: c3.id, secretary_general: c5.id },
+      },
     });
     assert.equal(badCand.status, 400);
     assert.equal(badCand.data.error, 'CANDIDATE_NOT_ELIGIBLE');
 
-    // Cast R2 votes: 2 votes for c1? Wait - let's generate 1 extra R2 code so c1 gets 2 and c2 gets 1
-    const extra = await api('/api/admin/codes/generate', {
+    const selfVote = await api('/api/vote', {
       method: 'POST',
-      admin: true,
-      body: { round: 2, count: 1, prefix: 'MVU2', label: 'Round 2 guest' },
+      body: {
+        code: codeForC1.code,
+        selections: { president: c1.id, vice_president: c2.id, secretary_general: c3.id },
+      },
     });
-    const r2Code3 = extra.data.codes[0];
+    assert.equal(selfVote.status, 400);
+    assert.equal(selfVote.data.error, 'CANNOT_VOTE_FOR_SELF');
 
-    await api('/api/vote', { method: 'POST', body: { code: r2Code1, candidateId: c1.id } });
-    await api('/api/vote', { method: 'POST', body: { code: r2Code2, candidateId: c1.id } });
-    await api('/api/vote', { method: 'POST', body: { code: r2Code3, candidateId: c2.id } });
+    // Cast 3 valid Round 2 ballots (none voting for themselves)
+    const vote1 = await api('/api/vote', {
+      method: 'POST',
+      body: {
+        code: codeForC1.code,
+        selections: { president: c2.id, vice_president: c3.id, secretary_general: c4.id },
+      },
+    });
+    assert.equal(vote1.status, 201);
+    assert.equal(vote1.data.selections.president.id, c2.id);
+    assert.equal(vote1.data.selections.vice_president.id, c3.id);
+    assert.equal(vote1.data.selections.secretary_general.id, c4.id);
+
+    const vote2 = await api('/api/vote', {
+      method: 'POST',
+      body: {
+        code: codeForC2.code,
+        selections: { president: c1.id, vice_president: c3.id, secretary_general: c4.id },
+      },
+    });
+    assert.equal(vote2.status, 201);
+
+    const vote3 = await api('/api/vote', {
+      method: 'POST',
+      body: {
+        code: codeForC3.code,
+        selections: { president: c2.id, vice_president: c1.id, secretary_general: c4.id },
+      },
+    });
+    assert.equal(vote3.status, 201);
 
     const r2Res = await api('/api/results?round=2');
-    assert.equal(r2Res.data.candidates[0].id, c1.id);
-    assert.equal(r2Res.data.candidates[0].role_awarded, 'president');
-    assert.equal(r2Res.data.candidates[1].id, c2.id);
-    assert.equal(r2Res.data.candidates[1].role_awarded, 'vice_president');
+    assert.equal(r2Res.data.total_votes, 3); // 3 ballots cast
+    assert.equal(r2Res.data.positions.president.winner.id, c2.id); // 2 votes for c2
+    assert.equal(r2Res.data.positions.president.winner.votes, 2);
+    assert.equal(r2Res.data.positions.vice_president.winner.id, c3.id); // 2 votes for c3
+    assert.equal(r2Res.data.positions.vice_president.winner.votes, 2);
+    assert.equal(r2Res.data.positions.secretary_general.winner.id, c4.id); // 3 votes for c4
+    assert.equal(r2Res.data.positions.secretary_general.winner.votes, 3);
+
+    // Voiding a Round 2 code via Make Available removes all 3 of its role votes atomically
+    const undoR2 = await api(`/api/admin/codes/${codeForC3.id}`, {
+      method: 'PATCH',
+      admin: true,
+      body: { round: 2, is_used: false },
+    });
+    assert.equal(undoR2.status, 200);
+    assert.equal(undoR2.data.voided_votes, 3);
+
+    const r2AfterUndo = await api('/api/results?round=2');
+    assert.equal(r2AfterUndo.data.total_votes, 2);
+    assert.equal(r2AfterUndo.data.ties.round2_president, true); // c1=1, c2=1
+    assert.equal(r2AfterUndo.data.positions.secretary_general.winner.votes, 2);
   });
 
   it('protects admin routes with passcode and supports candidate & code CRUD', async () => {

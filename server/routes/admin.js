@@ -34,6 +34,66 @@ function generateRandomToken(length = 5) {
   return out;
 }
 
+// Build INSERT statements for missing ROUND2-XXXXX codes tied to each candidate
+async function prepareRound2CandidateCodeInserts(candidates, { isTest = false } = {}) {
+  const testFlag = isTest ? 1 : 0;
+  const [existingCodesRes, existingOfficialRes] = await Promise.all([
+    db.execute('SELECT code, candidate_id, round, is_test FROM voting_codes'),
+    db.execute('SELECT code FROM official_codes'),
+  ]);
+
+  const usedCodeStrings = new Set([
+    ...existingCodesRes.rows.map((r) => String(r.code)),
+    ...existingOfficialRes.rows.map((r) => String(r.code)),
+  ]);
+  const existingCandidateIds = new Set(
+    existingCodesRes.rows
+      .filter(
+        (r) =>
+          Number(r.round) === 2 &&
+          Number(r.is_test ?? 0) === testFlag &&
+          r.candidate_id != null
+      )
+      .map((r) => Number(r.candidate_id))
+  );
+
+  const stmts = [];
+  const generatedCodes = [];
+
+  for (const cand of candidates) {
+    const cid = Number(cand.id);
+    if (existingCandidateIds.has(cid)) continue;
+
+    let code;
+    if (isTest) {
+      const preferred = `ROUND2-TEST${Number(cand.ballot_number)}`;
+      code = usedCodeStrings.has(preferred) ? `ROUND2-T${generateRandomToken(4)}` : preferred;
+    } else {
+      do {
+        code = `ROUND2-${generateRandomToken(5)}`;
+      } while (usedCodeStrings.has(code));
+    }
+    usedCodeStrings.add(code);
+    existingCandidateIds.add(cid);
+
+    const label = String(cand.name_km || cand.name_en || `Candidate #${cand.ballot_number}`);
+    generatedCodes.push({
+      code,
+      label,
+      candidate_id: cid,
+      ballot_number: Number(cand.ballot_number),
+      name_km: String(cand.name_km || ''),
+      name_en: String(cand.name_en || ''),
+    });
+    stmts.push({
+      sql: `INSERT INTO voting_codes (code, round, label, candidate_id, is_test) VALUES (?, 2, ?, ?, ?)`,
+      args: [code, label, cid, testFlag],
+    });
+  }
+
+  return { stmts, generatedCodes };
+}
+
 router.post('/verify', (req, res) => {
   const passcode = req.body?.passcode ?? req.headers['x-admin-passcode'];
   if (!verifyPasscode(passcode)) {
@@ -75,13 +135,16 @@ router.get('/overview', async (req, res) => {
                 SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used
               FROM official_codes
             `),
-        db.execute(`
-          SELECT
-            COUNT(*) AS total,
-            SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used
-          FROM voting_codes
-          WHERE round = 2
-        `),
+        db.execute({
+          sql: `
+            SELECT
+              COUNT(*) AS total,
+              SUM(CASE WHEN is_used = 1 THEN 1 ELSE 0 END) AS used
+            FROM voting_codes
+            WHERE round = 2 AND is_test = ?
+          `,
+          args: [useTestCodes ? 1 : 0],
+        }),
       ]);
 
     const codeStats = {
@@ -222,25 +285,11 @@ router.post('/advance-round-2', async (req, res) => {
       args: [openImmediately ? 'open' : 'waiting'],
     });
 
-    const generatedCodes = [];
+    let generatedCodes = [];
     if (generateCodes) {
-      const existingR2 = await db.execute('SELECT COUNT(*) AS cnt FROM voting_codes WHERE round = 2');
-      if (Number(existingR2.rows[0]?.cnt ?? 0) === 0) {
-        const usedSet = new Set();
-        for (let i = 0; i < winners.length; i++) {
-          let code;
-          do {
-            code = `MVU2-${generateRandomToken(4)}`;
-          } while (usedSet.has(code));
-          usedSet.add(code);
-          const label = `EC Member #${i + 1}`;
-          generatedCodes.push({ code, label });
-          stmts.push({
-            sql: `INSERT INTO voting_codes (code, round, label) VALUES (?, 2, ?)`,
-            args: [code, label],
-          });
-        }
-      }
+      const prepared = await prepareRound2CandidateCodeInserts(winners, { isTest: useTestCodes });
+      generatedCodes = prepared.generatedCodes;
+      stmts.push(...prepared.stmts);
     }
 
     await db.batch(stmts, 'write');
@@ -280,7 +329,7 @@ router.post('/candidates', async (req, res) => {
       bio_en = '',
       photo_url = '',
       in_round_1 = true,
-      in_round_2 = false,
+      in_round_2 = true,
     } = req.body || {};
 
     if (!name_km || !Number.isInteger(Number(ballot_number))) {
@@ -434,15 +483,26 @@ router.get('/codes', async (req, res) => {
     }
 
     if (round === null || round === 2) {
-      const r2Res = await db.execute(
-        'SELECT id, code, round, label, is_used, used_at, created_at FROM voting_codes WHERE round = 2 ORDER BY is_used ASC, id DESC'
-      );
+      const r2Res = await db.execute({
+        sql: `SELECT vc.id, vc.code, vc.round, vc.label, vc.is_used, vc.used_at, vc.created_at, vc.candidate_id,
+                     c.ballot_number, c.name_km, c.name_en, c.generation_km, c.generation_en
+              FROM voting_codes vc
+              LEFT JOIN candidates c ON c.id = vc.candidate_id
+              WHERE vc.round = 2 AND vc.is_test = ?
+              ORDER BY vc.is_used ASC, COALESCE(c.ballot_number, 999999) ASC, vc.id ASC`,
+        args: [useTestCodes ? 1 : 0],
+      });
       for (const r of r2Res.rows) {
         codes.push({
           id: Number(r.id),
           code: String(r.code),
           round: 2,
           label: String(r.label || ''),
+          candidate_id: r.candidate_id == null ? null : Number(r.candidate_id),
+          attendee_number: r.ballot_number == null ? null : Number(r.ballot_number),
+          attendee_name: r.name_km ? String(r.name_km) : null,
+          attendee_search_alias: r.name_en ? String(r.name_en) : null,
+          organization: r.generation_en || r.generation_km ? String(r.generation_en || r.generation_km) : null,
           is_used: Number(r.is_used) === 1,
           used_at: r.used_at ? String(r.used_at) : null,
           created_at: String(r.created_at),
@@ -502,12 +562,43 @@ router.post('/participants', async (req, res) => {
   }
 });
 
+// Ensure every standing candidate (or promoted Round 2 candidates) has a ROUND2- code tied to them
+router.post('/codes/sync-round-2', async (req, res) => {
+  try {
+    const useTestCodes = isLocalhostRequest(req);
+    const promotedRes = await db.execute(
+      'SELECT id, ballot_number, name_km, name_en FROM candidates WHERE in_round_2 = 1 ORDER BY ballot_number ASC'
+    );
+    const targetRows =
+      promotedRes.rows.length > 0
+        ? promotedRes.rows
+        : (
+            await db.execute(
+              'SELECT id, ballot_number, name_km, name_en FROM candidates ORDER BY ballot_number ASC'
+            )
+          ).rows;
+
+    const { stmts, generatedCodes } = await prepareRound2CandidateCodeInserts(targetRows, {
+      isTest: useTestCodes,
+    });
+    if (stmts.length > 0) {
+      await db.batch(stmts, 'write');
+      broadcastUpdate('results');
+    }
+
+    res.status(201).json({ count: generatedCodes.length, codes: generatedCodes });
+  } catch (err) {
+    console.error('[ADMIN] POST /codes/sync-round-2 error:', err);
+    res.status(500).json({ error: 'SERVER_ERROR' });
+  }
+});
+
 router.post('/codes/generate', async (req, res) => {
   try {
     const useTestCodes = isLocalhostRequest(req);
     const round = Number(req.body?.round ?? 1);
     const count = Math.min(Math.max(Number(req.body?.count ?? 10), 1), 500);
-    const defaultPrefix = round === 2 ? 'MVU2' : useTestCodes ? 'TEST' : '';
+    const defaultPrefix = round === 2 ? 'ROUND2' : useTestCodes ? 'TEST' : '';
     const prefix = String(req.body?.prefix ?? defaultPrefix)
       .trim()
       .toUpperCase()
@@ -552,8 +643,8 @@ router.post('/codes/generate', async (req, res) => {
         });
       } else {
         stmts.push({
-          sql: 'INSERT INTO voting_codes (code, round, label) VALUES (?, ?, ?)',
-          args: [candidateCode, round, label],
+          sql: 'INSERT INTO voting_codes (code, round, label, is_test) VALUES (?, ?, ?, ?)',
+          args: [candidateCode, round, label, useTestCodes ? 1 : 0],
         });
       }
     }
@@ -574,15 +665,19 @@ router.post('/codes/delete-batch', async (req, res) => {
     return res.status(400).json({ error: 'INVALID_BATCH_SELECTION' });
   }
 
-  const official = round === 1 && !isLocalhostRequest(req);
+  const useTestCodes = isLocalhostRequest(req);
+  const official = round === 1 && !useTestCodes;
   const selectedIds = JSON.stringify(ids);
   let tx;
   try {
     tx = await db.transaction('write');
     const deleted = await tx.execute({
-      sql: `DELETE FROM ${official ? 'official_codes' : 'voting_codes'}
-            WHERE id IN (SELECT value FROM json_each(?)) AND is_used = 0${official ? '' : ' AND round = ?'}`,
-      args: official ? [selectedIds] : [selectedIds, round],
+      sql: official
+        ? `DELETE FROM official_codes WHERE id IN (SELECT value FROM json_each(?)) AND is_used = 0`
+        : round === 2
+        ? `DELETE FROM voting_codes WHERE id IN (SELECT value FROM json_each(?)) AND is_used = 0 AND round = 2 AND is_test = ?`
+        : `DELETE FROM voting_codes WHERE id IN (SELECT value FROM json_each(?)) AND is_used = 0 AND round = 1`,
+      args: official ? [selectedIds] : round === 2 ? [selectedIds, useTestCodes ? 1 : 0] : [selectedIds],
     });
     if (deleted.rowsAffected !== ids.length) {
       await tx.rollback();
@@ -632,9 +727,14 @@ router.patch('/codes/:id', async (req, res) => {
           sql: 'SELECT code FROM official_codes WHERE id = ?',
           args: [id],
         })
+      : round === 2
+      ? await tx.execute({
+          sql: 'SELECT code FROM voting_codes WHERE id = ? AND round = 2 AND is_test = ?',
+          args: [id, useTestCodes ? 1 : 0],
+        })
       : await tx.execute({
-          sql: 'SELECT code FROM voting_codes WHERE id = ? AND round = ?',
-          args: [id, round],
+          sql: 'SELECT code FROM voting_codes WHERE id = ? AND round = 1',
+          args: [id],
         });
 
     const codeRow = lookupRes.rows[0];
@@ -648,10 +748,15 @@ router.patch('/codes/:id', async (req, res) => {
         sql: 'UPDATE official_codes SET is_used = ? WHERE id = ?',
         args: [usedVal, id],
       });
+    } else if (round === 2) {
+      await tx.execute({
+        sql: 'UPDATE voting_codes SET is_used = ?, used_at = ? WHERE id = ? AND round = 2 AND is_test = ?',
+        args: [usedVal, usedAt, id, useTestCodes ? 1 : 0],
+      });
     } else {
       await tx.execute({
-        sql: 'UPDATE voting_codes SET is_used = ?, used_at = ? WHERE id = ? AND round = ?',
-        args: [usedVal, usedAt, id, round],
+        sql: 'UPDATE voting_codes SET is_used = ?, used_at = ? WHERE id = ? AND round = 1',
+        args: [usedVal, usedAt, id],
       });
     }
 
@@ -686,9 +791,14 @@ router.delete('/codes/:id', async (req, res) => {
             sql: 'DELETE FROM official_codes WHERE id = ? AND is_used = 0',
             args: [id],
           })
+        : round === 2
+        ? await db.execute({
+            sql: 'DELETE FROM voting_codes WHERE id = ? AND round = 2 AND is_test = ? AND is_used = 0',
+            args: [id, useTestCodes ? 1 : 0],
+          })
         : await db.execute({
-            sql: 'DELETE FROM voting_codes WHERE id = ? AND round = ? AND is_used = 0',
-            args: [id, round],
+            sql: 'DELETE FROM voting_codes WHERE id = ? AND round = 1 AND is_used = 0',
+            args: [id],
           });
     if (result.rowsAffected === 0) {
       return res.status(400).json({ error: 'CANNOT_DELETE_USED_OR_MISSING' });
@@ -717,21 +827,27 @@ router.post('/reset-round', async (req, res) => {
     const stmts = useTestCodes
       ? [
           { sql: 'DELETE FROM test_votes WHERE round = ?', args: [round] },
-          {
-            sql: 'UPDATE voting_codes SET is_used = 0, used_at = NULL WHERE round = ?',
-            args: [round],
-          },
-          ...(round === 1 ? [{ sql: 'UPDATE candidates SET in_round_2 = 0', args: [] }] : []),
+          round === 2
+            ? {
+                sql: 'UPDATE voting_codes SET is_used = 0, used_at = NULL WHERE round = 2 AND is_test = 1',
+                args: [],
+              }
+            : {
+                sql: 'UPDATE voting_codes SET is_used = 0, used_at = NULL WHERE round = 1',
+                args: [],
+              },
         ]
       : round === 1
       ? [
           { sql: 'DELETE FROM votes WHERE round = 1', args: [] },
           { sql: 'UPDATE official_codes SET is_used = 0', args: [] },
-          { sql: 'UPDATE candidates SET in_round_2 = 0', args: [] },
         ]
       : [
           { sql: 'DELETE FROM votes WHERE round = 2', args: [] },
-          { sql: 'UPDATE voting_codes SET is_used = 0, used_at = NULL WHERE round = 2', args: [] },
+          {
+            sql: 'UPDATE voting_codes SET is_used = 0, used_at = NULL WHERE round = 2 AND is_test = 0',
+            args: [],
+          },
         ];
     await db.batch(stmts, 'write');
     broadcastUpdate('results');
